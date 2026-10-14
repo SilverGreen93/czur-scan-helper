@@ -21,6 +21,11 @@ from datetime import datetime
 
 import usb1
 
+# On Windows, restoring alt 0 after isochronous teardown fails with a benign
+# LIBUSB_ERROR_IO (the endpoint is reset when the handle closes). We suppress
+# just that warning on this platform; on Linux it would signal a real problem.
+_IS_WINDOWS = sys.platform == "win32"
+
 # ----------------------------------------------------------------------------
 # Device constants (see PROTOCOL.md)
 # ----------------------------------------------------------------------------
@@ -297,7 +302,12 @@ class Scanner:
         try:
             self.h.setInterfaceAltSetting(IFACE_VS, 0)
         except usb1.USBError as e:
-            self._log("warning: could not restore alt 0: %s" % e)
+            # Benign on Windows (the endpoint is reset when the handle closes);
+            # on other platforms a failure here is a real problem, so keep it.
+            if _IS_WINDOWS and isinstance(e, usb1.USBErrorIO):
+                pass
+            else:
+                self._log("warning: could not restore alt 0: %s" % e)
         self.streaming = False
 
     def _on_transfer(self, transfer):
