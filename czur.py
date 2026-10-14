@@ -177,7 +177,14 @@ class Scanner:
                 "no %04x:%04x found. Is the scanner powered on and plugged in? "
                 "Check lsusb." % (self.vid, self.pid)
             )
-        self.h.setAutoDetachKernelDriver(True)
+        # Detaching the kernel driver is a Linux-only concept (drop uvcvideo at
+        # runtime). The Windows backend has no runtime kernel-driver detach and
+        # raises LIBUSB_ERROR_NOT_SUPPORTED; on Windows the driver is chosen at
+        # install time (WinUSB / libusb-kwin), so this is simply a no-op there.
+        try:
+            self.h.setAutoDetachKernelDriver(True)
+        except usb1.USBErrorNotSupported:
+            pass
         self.h.claimInterface(IFACE_VC)
         self.h.claimInterface(IFACE_VS)
 
