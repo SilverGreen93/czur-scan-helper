@@ -1,0 +1,70 @@
+"""
+gui.preview — the live-preview pane.
+
+v1 is a ``QLabel`` with ``setScaledContents`` (a ``QGraphicsView`` with
+zoom/fit is the planned upgrade). Frames are decoded and repainted at most
+every 33 ms: incoming frames are parked as "pending" and a single-shot
+``QTimer`` coalesces bursts into one repaint, dropping any stale frame that
+arrived in between.
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtWidgets import QLabel
+
+REPAINT_INTERVAL_MS = 33    # ~30 fps cap; the device sends ~2.5 fps in practice
+
+
+class PreviewPane(QLabel):
+    """Shows the latest preview frame, coalesced to at most one repaint per
+    :data:`REPAINT_INTERVAL_MS`."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setScaledContents(True)
+        self.setAlignment(Qt.AlignCenter)
+        self.setMinimumSize(480, 360)
+        self.setStyleSheet(
+            "QLabel { background: #181a1e; color: #969ba5; font-size: 14px; }"
+        )
+        self._pending = None    # latest Frame, not yet painted
+        self._timer = QTimer(self)
+        self._timer.setInterval(REPAINT_INTERVAL_MS)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._paint_latest)
+        self._show_placeholder("Preview is off — press “Start preview”")
+
+    # -- API -------------------------------------------------------------------
+
+    def on_frame(self, frame):
+        """Called for each ``preview_ready`` signal (GUI thread). Buffer-only:
+        remember the latest frame and (re)arm the coalescing timer."""
+        self._pending = frame
+        self._timer.start()
+
+    def clear(self):
+        """Drop any pending frame and return to the off placeholder."""
+        self._show_placeholder("Preview is off — press “Start preview”")
+
+    # -- internals ---------------------------------------------------------------
+
+    def _show_placeholder(self, text):
+        self._pending = None
+        self._timer.stop()
+        self.setPixmap(QPixmap())
+        self.setText(text)
+
+    # -- internals ---------------------------------------------------------------
+
+    def _paint_latest(self):
+        frame, self._pending = self._pending, None
+        if frame is None:
+            return
+        image = QImage.fromData(frame.data)
+        if image.isNull():
+            self.set_placeholder("Preview frame was not a decodable JPEG")
+            return
+        self.setText("")
+        self.setPixmap(QPixmap.fromImage(image))

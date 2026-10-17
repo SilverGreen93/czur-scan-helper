@@ -1,0 +1,321 @@
+"""
+gui.main_window — the CZUR Scan Helper main window.
+
+Layout (per GUI_PLAN.md §5):
+
+    ┌──────────────────────────────────────────────────────────────┐
+    │ [Start/Stop preview] [Scan] [Pedal mode]  [Set clock] [Open folder] │
+    ├───────────────────────────────────────────────┬──────────────┤
+    │                                               │  session     │
+    │                   preview pane                │  stills      │
+    │                                               │  (thumbs)    │
+    ├───────────────────────────────────────────────┴──────────────┤
+    │ device · state · stats                          last message │
+    └──────────────────────────────────────────────────────────────┘
+
+Threading: this class lives on the GUI thread and talks to the scanner only
+through ``ScannerWorker`` — commands out (buttons), signals in (status bar,
+preview pane, thumbnails). It never touches libusb.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+
+from PySide6.QtCore import QBuffer, QIODevice, QSize, Qt, QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QAction, QIcon, QImage, QImageReader, QPixmap
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMenu,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from czur.device import PID, VID
+from czur.output import save
+from czur.worker import ERROR, PREVIEWING, SCANNING, STOPPED, ScannerWorker
+from .preview import PreviewPane
+
+THUMB_SIZE = 96     # px, thumbnail list icons
+
+# Default output folder: the repo's scans/ directory (stable regardless of
+# the current working directory).
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_OUTDIR = os.path.join(_REPO_ROOT, "scans")
+
+_STATE_TEXT = {
+    STOPPED: "Idle",
+    PREVIEWING: "Previewing",
+    SCANNING: "Scanning…",
+    ERROR: "Error",
+}
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, outdir: str = DEFAULT_OUTDIR, parent=None,
+                 vid: int = VID, pid: int = PID):
+        super().__init__(parent)
+        self.outdir = outdir
+        self._state = STOPPED
+        self._closing = False
+        self._last_stats = None
+        self._last_stats_t = None
+        self.setWindowTitle("CZUR Scan Helper")
+        self.resize(1100, 720)
+
+        self.worker = ScannerWorker(vid=vid, pid=pid)
+
+        # -- widgets ------------------------------------------------------------
+        self.btn_preview = QPushButton("Start preview")
+        self.btn_scan = QPushButton("Scan")
+        self.btn_pedal = QPushButton("Pedal mode")
+        self.btn_pedal.setCheckable(True)
+        self.btn_pedal.setToolTip(
+            "Wait for the foot pedal instead of the Scan button. "
+            "Press the pedal on the scanner to capture."
+        )
+        self.btn_clock = QPushButton("Set clock")
+        self.btn_clock.setToolTip("Sync the scanner's clock to this computer's clock")
+        self.btn_folder = QPushButton("Open folder")
+
+        self.preview = PreviewPane()
+
+        self.thumbs = QListWidget()
+        self.thumbs.setViewMode(QListWidget.IconMode)
+        self.thumbs.setIconSize(QSize(THUMB_SIZE, THUMB_SIZE))
+        self.thumbs.setResizeMode(QListWidget.Adjust)
+        self.thumbs.setSpacing(8)
+        self.thumbs.setUniformItemSizes(True)
+        self.thumbs.setToolTip("Double-click: open in image viewer")
+        self.thumbs.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.thumbs.itemDoubleClicked.connect(self._on_thumb_activated)
+        self.thumbs.customContextMenuRequested.connect(self._on_thumb_menu)
+
+        # -- layout -------------------------------------------------------------
+        controls = QHBoxLayout()
+        controls.addWidget(self.btn_preview)
+        controls.addWidget(self.btn_scan)
+        controls.addWidget(self.btn_pedal)
+        controls.addSpacing(16)
+        controls.addWidget(self.btn_clock)
+        controls.addWidget(self.btn_folder)
+        controls.addStretch(1)
+
+        center = QHBoxLayout()
+        center.addWidget(self.preview, stretch=1)
+
+        side_widget = QWidget()
+        side = QVBoxLayout(side_widget)
+        side.addWidget(QLabel("Session stills"))
+        side.addWidget(self.thumbs, stretch=1)
+        side_widget.setFixedWidth(THUMB_SIZE + 72)
+        center.addWidget(side_widget)
+
+        central = QWidget()
+        layout = QVBoxLayout(central)
+        layout.addLayout(controls)
+        layout.addLayout(center, stretch=1)
+        self.setCentralWidget(central)
+
+        # -- menu bar -----------------------------------------------------------
+        file_menu = self.menuBar().addMenu("&File")
+        self.act_settings = QAction("Settings…", self)
+        self.act_settings.setEnabled(False)   # implemented in Phase 2
+        self.act_settings.setToolTip("Arrives in Phase 2 (QSettings persistence)")
+        file_menu.addAction(self.act_settings)
+        file_menu.addSeparator()
+        file_menu.addAction("Quit", self.close)
+
+        # -- status bar ---------------------------------------------------------
+        self.lbl_identity = QLabel("device: —")
+        self.lbl_state = QLabel(_STATE_TEXT[STOPPED])
+        self.lbl_state.setMinimumWidth(90)
+        self.lbl_stats = QLabel("")
+        sb = self.statusBar()
+        sb.addWidget(self.lbl_identity)
+        sb.addWidget(self.lbl_state)
+        sb.addWidget(self.lbl_stats)
+        sb.showMessage("starting…")
+
+        # -- wiring ---------------------------------------------------------------
+        self.worker.identity.connect(self._on_identity)
+        self.worker.state_changed.connect(self._on_state)
+        self.worker.preview_ready.connect(self.preview.on_frame)
+        self.worker.stills_ready.connect(self._on_stills)
+        self.worker.stats.connect(self._on_stats)
+        self.worker.log.connect(self._on_log)
+        self.worker.error.connect(self._on_error)
+
+        self.btn_preview.clicked.connect(self._on_preview_clicked)
+        self.btn_scan.clicked.connect(self._on_scan_clicked)
+        self.btn_pedal.toggled.connect(self._on_pedal_toggled)
+        self.btn_clock.clicked.connect(self._on_clock_clicked)
+        self.btn_folder.clicked.connect(self._on_folder_clicked)
+
+        self._apply_state(STOPPED)
+        self.worker.start()
+
+    # -- control actions (GUI thread) ------------------------------------------
+
+    def _on_preview_clicked(self):
+        if self.worker.scanner.streaming:
+            self.preview.clear()
+            self.worker.stop_stream()
+        else:
+            self.worker.start_stream()
+
+    def _on_scan_clicked(self):
+        self.worker.trigger()
+
+    def _on_pedal_toggled(self, on: bool):
+        # One code path covers both scan and pedal (the worker flushes stills
+        # whenever the stream goes quiet); the GUI only decides whether to
+        # trigger. In pedal mode the Scan button is retired so the two can't
+        # be confused.
+        running = self._state in (PREVIEWING, SCANNING)
+        self.btn_scan.setEnabled(running and not on)
+        self.statusBar().showMessage(
+            "Pedal mode on — press the foot pedal on the scanner to capture"
+            if on else "Pedal mode off",
+            8000,
+        )
+
+    def _on_clock_clicked(self):
+        self.worker.set_clock()
+
+    def _on_folder_clicked(self):
+        self._open_path(self.outdir)
+
+    def _open_path(self, path: str):
+        if not os.path.exists(path):
+            os.makedirs(path, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.abspath(path)))
+
+    # -- thumbnails ---------------------------------------------------------------
+
+    def _on_thumb_activated(self, item: QListWidgetItem):
+        path = item.data(Qt.UserRole)
+        if path:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def _on_thumb_menu(self, pos):
+        item = self.thumbs.itemAt(pos)
+        if item is None:
+            return
+        menu = QMenu(self)
+        menu.addAction("Open image", lambda: self._on_thumb_activated(item))
+        menu.addAction("Open folder", lambda: self._open_path(self.outdir))
+        menu.exec(self.thumbs.mapToGlobal(pos))
+
+    def _add_thumbnail(self, frame, path: str):
+        item = QListWidgetItem(os.path.basename(path))
+        image = _decode_jpeg(frame.data, QSize(THUMB_SIZE, THUMB_SIZE))
+        if not image.isNull():
+            item.setIcon(QIcon(QPixmap.fromImage(image)))
+        item.setData(Qt.UserRole, path)
+        item.setToolTip(path)
+        self.thumbs.addItem(item)
+
+    # -- worker signal handlers (GUI thread) ------------------------------------
+
+    def _on_identity(self, ident: dict):
+        self.lbl_identity.setText(
+            "%s  ·  fw %s  ·  SN %s"
+            % (ident.get("model", "?"), ident.get("firmware", "?"), ident.get("serial", "?"))
+        )
+
+    def _on_state(self, state: str):
+        self._state = state
+        self.lbl_state.setText(_STATE_TEXT.get(state, state))
+        self._apply_state(state)
+        if state == STOPPED:
+            self.preview.clear()
+
+    def _apply_state(self, state: str):
+        if state == STOPPED:
+            self.btn_preview.setText("Start preview")
+            self.btn_preview.setEnabled(True)
+            self.btn_scan.setEnabled(False)
+            self.btn_pedal.setEnabled(False)
+            self.btn_pedal.setChecked(False)
+        elif state in (PREVIEWING, SCANNING):
+            self.btn_preview.setText("Stop preview")
+            self.btn_preview.setEnabled(True)
+            self.btn_pedal.setEnabled(True)
+            self.btn_scan.setEnabled(state == PREVIEWING and not self.btn_pedal.isChecked())
+        elif state == ERROR:
+            self.btn_preview.setText("Retry")
+            self.btn_preview.setEnabled(True)
+            self.btn_scan.setEnabled(False)
+            self.btn_pedal.setEnabled(False)
+
+    def _on_stills(self, frames: list):
+        try:
+            paths = save(frames, self.outdir)
+        except OSError as e:
+            self._on_error("could not save stills: %s" % e)
+            return
+        for frame, path in zip(frames, paths):
+            self._add_thumbnail(frame, path)
+        self.statusBar().showMessage(
+            "Saved %d still(s) to %s" % (len(paths), self.outdir), 10000
+        )
+
+    def _on_stats(self, stats: dict):
+        now = time.monotonic()
+        prev, prev_t = self._last_stats, self._last_stats_t
+        self._last_stats, self._last_stats_t = stats, now
+        if prev is None or prev_t is None:
+            self.lbl_stats.setText("STI %d · err %d" % (stats["sti_packets"], stats["errors"]))
+            return
+        dt = now - prev_t
+        if dt <= 0:
+            return
+        pps = (stats["packets"] - prev["packets"]) / dt
+        mbs = (stats["bytes"] - prev["bytes"]) / dt / 1e6
+        self.lbl_stats.setText(
+            "%.1f pkt/s · %.2f MB/s · STI %d · err %d"
+            % (pps, mbs, stats["sti_packets"], stats["errors"])
+        )
+
+    def _on_log(self, msg: str):
+        self.statusBar().showMessage(msg, 8000)
+
+    def _on_error(self, msg: str):
+        self.statusBar().showMessage("ERROR: %s" % msg, 20000)
+
+    # -- shutdown ------------------------------------------------------------------
+
+    def closeEvent(self, event):
+        if self._closing:
+            event.accept()
+            return
+        self._closing = True
+        self.worker.stop()          # closes the device on the worker thread
+        event.accept()
+
+
+def _decode_jpeg(data: bytes, target: QSize) -> QImage:
+    """Decode JPEG bytes into a QImage no larger than `target`.
+
+    Prefers a downscaled decode via QImageReader (avoids holding the full
+    4320x3240 raster); falls back to a full decode + scale if the reader
+    can't handle the data.
+    """
+    buffer = QBuffer()
+    buffer.setData(data)
+    buffer.open(QIODevice.ReadOnly)
+    reader = QImageReader(buffer)
+    reader.setScaledSize(target)
+    image = reader.read()
+    if not image.isNull():
+        return image
+    return QImage.fromData(data).scaled(target, Qt.KeepAspectRatio,
+                                        Qt.SmoothTransformation)

@@ -200,6 +200,23 @@ cleanly. Two implementation notes:
 6. Save stills on `stills_ready` (via `czur/output.py`) + thumbnails + status update.
 7. Pedal mode (same `stills_ready` path, no trigger).
 
+**Done (2026-10-17).** `gui/preview.py`, `gui/main_window.py`, `main.py`,
+`tests/test_gui_smoke.py` — GUI smoke test PASSES end-to-end against the physical
+scanner: identity in status bar → "Start preview" → real 1536×1152 frame painted via
+the 33 ms coalescing timer → pedal toggle enforces the Scan/Pedal dependency rule →
+"Scan" saves both stills to disk + two working thumbnails (double-click path stored
+per item, context menu Open image/folder) → "Stop preview" re-wires controls and
+clears the pane → close exits the worker cleanly.
+- Pedal mode: the GUI only retires the Scan button and shows a hint; capture rides
+  the *same* worker `stills_ready` path (validated by the scan flow + Phase 0).
+  Pressing the physical pedal itself is the one step the automated test cannot do.
+- Pedal/Scan dependency: `btn_scan` is enabled only while previewing and pedal mode
+  is off; pedal mode is only available while the stream runs (per §5 dependency rule).
+- Qt6 notes: `QDesktopServices` lives in `QtGui`; `QImageReader` needs a `QBuffer`
+  for in-memory JPEGs (used for downscaled thumbnail decode).
+- Output dir defaults to the repo `scans/`; `MainWindow(outdir=…)` makes it
+  testable. Settings entry is present but disabled until Phase 2.
+
 ### Phase 2 — Settings & UX
 8. `gui/settings.py` + `QSettings` persistence.
 9. First-run / device-not-found dialog (platform-specific guidance + Retry).
