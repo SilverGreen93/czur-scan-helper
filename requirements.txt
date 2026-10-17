@@ -1,0 +1,2 @@
+PySide6>=6.6
+libusb1>=3.3

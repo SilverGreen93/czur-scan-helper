@@ -181,6 +181,19 @@ the ctypes callback is buffer-only; the GUI reads only via signals.
    stats arrive; then send `trigger` and assert `stills_ready` fires on the GUI thread.
    *(Validates the entire risky part before any UI work.)*
 
+**Done (2026-10-17).** `czur/` package + `tests/test_worker_smoke.py`, both tests PASS against the
+physical scanner: identity → stream up → preview (1536×1152 JPEG) + stats on the main thread →
+trigger → `stills_ready` on the main thread with both stills (4320×3240 laser + 1536×1152 doc) →
+clean shutdown, no leaked handles; error path (bogus VID:PID) surfaces via signals and shuts down
+cleanly. Two implementation notes:
+- The worker retries `open()` 3× with 2 s backoff: on this box `uvcvideo` re-binds after every
+  release and the device re-enumerates (USB reset) roughly every ~10 min, and `open()` fails with
+  `LIBUSB_ERROR_IO` inside that window. The Phase 2 first-run dialog should therefore distinguish
+  "no device" (retry helps) from "open failed while present" (suggest unbinding `uvcvideo`).
+- `czur.device` imports zero Qt (verified); the ctypes callback stays buffer-only — frames/stats/
+  logs flow through the worker's signals, emitted from the pump loop, never from inside the
+  callback.
+
 ### Phase 1 — Core GUI
 4. `gui/main_window.py`: control row + status bar, wired to the worker signals.
 5. `gui/preview.py`: preview pane (`QLabel` + coalescing `QTimer`).

@@ -1,23 +1,41 @@
-#!/usr/bin/env python3
 """
-czur.py - trigger scans and capture stills from a CZUR ET14 book scanner
-          over raw USB (libusb), without the uvcvideo driver.
+czur.device - raw-USB driver for the CZUR Aura Pro book scanner.
 
-Usage:
-    python3 czur.py               # trigger one scan, save the stills
-    python3 czur.py -n 3          # trigger three scans
-    python3 czur.py --pedal       # wait for foot-pedal presses, save stills
-    python3 czur.py --info        # print device identity and exit
-    python3 czur.py --preview 2   # save 2 s of preview frames (for focus checks)
+The Qt-free core of the app: no PySide imports, no printing, no blocking
+scan logic. It owns the libusb context, the UVC / vendor protocol, and
+isochronous frame reassembly. Completed frames and stream counters are
+delivered through callbacks, so this module stays unit-testable on its own.
 
-Requires: pip install libusb1
+Threading contract
+------------------
+* One thread (the one that calls :meth:`Scanner.pump`) owns the
+  ``USBContext``. **All** libusb calls must happen on that thread.
+* :meth:`Scanner._on_transfer` runs inside a ctypes callback on that same
+  thread. It must stay buffer-only: no blocking, no Qt, no re-entrant
+  libusb calls, no exceptions escaping. Completed frames are handed to
+  ``frame_callback`` (which the owner must likewise keep lightweight).
+* ``stats_callback`` is invoked from :meth:`Scanner.pump`, about twice a
+  second, with a copy of the counters.
+* ``log_callback`` receives informational lines (teardown warnings, ...).
+
+Typical use (everything on the owner thread, e.g. czur.worker):
+
+    scanner = Scanner()
+    scanner.frame_callback = on_frame     # buffer-only
+    scanner.stats_callback = on_stats
+    scanner.open()
+    scanner.start_stream()
+    while running and scanner.pump(0.02):
+        ...
+    scanner.close()
 """
 
-import argparse
-import os
+from __future__ import annotations
+
 import sys
 import time
 from datetime import datetime
+from typing import Callable, Optional
 
 import usb1
 
@@ -55,7 +73,7 @@ CS_MODEL = 0x1F       # model string        (5 B)
 # VideoStreaming interface controls (wIndex = 0x0001)
 CS_VS_PROBE, CS_VS_COMMIT, CS_VS_STILL_PROBE = 0x01, 0x02, 0x03
 
-# Exact bytes the CZUR software sends (from czur2.pcapng).
+# Exact bytes the CZUR software sends (from win2.pcapng).
 # Video: MJPEG 1536x1152 @ 30 fps. Still: 4320x3240.
 PROBE = bytes([
     0x00, 0x00, 0x01, 0x06, 0x15, 0x16, 0x05, 0x00,
@@ -94,7 +112,8 @@ FLAG_STI = 0x20
 FLAG_ERR = 0x40
 
 MIN_FRAME_BYTES = 5000
-SCAN_TIMEOUT = 6.0                 # trigger -> first still was 511 ms in traces
+
+STATS_INTERVAL = 0.5               # s between stats_callback invocations in pump()
 
 
 def jpeg_size(data):
@@ -148,20 +167,31 @@ class Frame:
 
 
 class Scanner:
-    """Raw-USB driver for the CZUR ET14."""
+    """Raw-USB driver for the CZUR Aura Pro.
 
-    def __init__(self, vid=VID, pid=PID, verbose=True):
+    Not thread-safe: the thread that calls :meth:`pump` owns everything.
+    Frame delivery is callback-based so this module has no opinion about who
+    consumes frames (the GUI worker, a test harness, ...).
+    """
+
+    def __init__(self, vid=VID, pid=PID):
         self.vid, self.pid = vid, pid
-        self.verbose = verbose
-        self.ctx = None
-        self.h = None
+        self.ctx: Optional[usb1.USBContext] = None
+        self.h: Optional[usb1.DeviceHandle] = None
         self.streaming = False
+
+        # Hooks, set by the owner. All are invoked on the pumping thread.
+        # frame_callback / stats_callback must be lightweight (no blocking).
+        self.frame_callback: Optional[Callable[[Frame], None]] = None
+        self.stats_callback: Optional[Callable[[dict], None]] = None
+        self.log_callback: Optional[Callable[[str], None]] = None
+
         self._running = False
         self._pool = []
         self._cur = bytearray()
         self._cur_sti = False
         self._saw_err = False
-        self.frames = []
+        self._last_stats = 0.0
         self.stats = {"packets": 0, "bytes": 0, "sti_packets": 0, "errors": 0}
 
     # -- lifecycle ----------------------------------------------------------
@@ -175,13 +205,20 @@ class Scanner:
         return False
 
     def open(self):
-        self.ctx = usb1.USBContext()
-        self.h = self.ctx.openByVendorIDAndProductID(self.vid, self.pid)
-        if self.h is None:
+        ctx = usb1.USBContext()
+        try:
+            h = ctx.openByVendorIDAndProductID(self.vid, self.pid)
+        except Exception:
+            ctx.close()
+            raise
+        if h is None:
+            ctx.close()
             raise RuntimeError(
                 "no %04x:%04x found. Is the scanner powered on and plugged in? "
                 "Check lsusb." % (self.vid, self.pid)
             )
+        self.ctx = ctx
+        self.h = h
         # Detaching the kernel driver is a Linux-only concept (drop uvcvideo at
         # runtime). The Windows backend has no runtime kernel-driver detach and
         # raises LIBUSB_ERROR_NOT_SUPPORTED; on Windows the driver is chosen at
@@ -211,8 +248,8 @@ class Scanner:
             self.ctx = None
 
     def _log(self, msg):
-        if self.verbose:
-            print(msg, flush=True)
+        if self.log_callback is not None:
+            self.log_callback(msg)
 
     # -- vendor control channel ---------------------------------------------
 
@@ -334,9 +371,12 @@ class Scanner:
 
                 if flags & FLAG_EOF:
                     if len(self._cur) >= MIN_FRAME_BYTES and not self._saw_err:
-                        self.frames.append(
-                            Frame(bytes(self._cur), self._cur_sti, time.time())
-                        )
+                        frame = Frame(bytes(self._cur), self._cur_sti, time.time())
+                        if self.frame_callback is not None:
+                            try:
+                                self.frame_callback(frame)
+                            except Exception as e:    # noqa: BLE001
+                                self._log("frame_callback error: %r" % e)
                     self._cur = bytearray()
                     self._cur_sti = False
                     self._saw_err = False
@@ -350,134 +390,37 @@ class Scanner:
                 pass                               # shutting down or unplugged
 
     def pump(self, seconds):
-        end = time.time() + seconds
-        while time.time() < end:
+        """Pump the libusb event loop for `seconds` (~20 ms slices).
+
+        Returns True on success, False if the event loop raised (device
+        unplugged, bus error). While pumping, ``stats_callback`` is invoked
+        about every :data:`STATS_INTERVAL` seconds with a copy of the
+        counters.
+        """
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
             try:
                 self.ctx.handleEventsTimeout(0.02)
             except usb1.USBError as e:
                 self._log("event loop error: %s" % e)
-                return
+                return False
+            now = time.monotonic()
+            if self.stats_callback is not None and now - self._last_stats >= STATS_INTERVAL:
+                self._last_stats = now
+                try:
+                    self.stats_callback(dict(self.stats))
+                except Exception as e:    # noqa: BLE001
+                    self._log("stats_callback error: %r" % e)
+        return True
 
     # -- scanning -----------------------------------------------------------
 
     def trigger(self):
         """Fire a scan. The firmware runs laser on -> laser shot -> laser off
-        -> document shot, and pushes both frames up the video pipe."""
+        -> document shot, and pushes both frames up the video pipe.
+
+        The resulting stills arrive as STI-flagged frames delivered through
+        ``frame_callback``; there is nothing to wait for here (the owner
+        decides what "enough stills" means).
+        """
         self.xu_write(CS_TRIGGER, CMD_TRIGGER)
-
-    def collect_stills(self, timeout=SCAN_TIMEOUT, quiet_for=1.0, expect=2):
-        """Wait for STI-flagged frames. Returns as soon as `expect` stills have
-        arrived and the stream has been quiet for `quiet_for` seconds."""
-        start = time.time()
-        got = []
-        last = None
-        while time.time() - start < timeout:
-            self.pump(0.05)
-            new = [f for f in self.frames if f.is_still and f not in got]
-            if new:
-                got.extend(new)
-                last = time.time()
-            if got and last and len(got) >= expect and time.time() - last > quiet_for:
-                break
-        return got
-
-    def scan(self):
-        self.trigger()
-        return self.collect_stills()
-
-    def wait_for_pedal(self, poll=0.2):
-        """Block until the pedal is pressed. There is no USB event for the
-        pedal: the firmware just starts sending STI-flagged frames, so we
-        watch for stills we did not ask for."""
-        while True:
-            before = self.stats["sti_packets"]
-            self.pump(poll)
-            if self.stats["sti_packets"] > before:
-                return self.collect_stills()
-
-
-def save(frames, outdir, prefix=None):
-    os.makedirs(outdir, exist_ok=True)
-    prefix = prefix or datetime.now().strftime("scan_%Y%m%d_%H%M%S")
-    paths = []
-    for i, f in enumerate(frames, 1):
-        wh = f.size
-        dim = "%dx%d" % wh if wh else "unknown"
-        path = os.path.join(outdir, "%s_%d_%s.jpg" % (prefix, i, dim))
-        with open(path, "wb") as fh:
-            fh.write(f.data)
-        paths.append(path)
-        print("  %s  (%s)" % (path, f.label()))
-    return paths
-
-
-def main():
-    ap = argparse.ArgumentParser(description="CZUR ET14 raw-USB scan tool")
-    ap.add_argument("-n", "--count", type=int, default=1, help="number of scans")
-    ap.add_argument("-o", "--outdir", default="scans", help="output directory")
-    ap.add_argument("--pedal", action="store_true", help="wait for foot-pedal presses")
-    ap.add_argument("--info", action="store_true", help="print identity and exit")
-    ap.add_argument("--preview", type=float, metavar="SEC",
-                    help="save preview frames for SEC seconds instead of scanning")
-    ap.add_argument("--set-clock", action="store_true", help="sync the scanner RTC")
-    ap.add_argument("--vid", type=lambda s: int(s, 16), default=VID)
-    ap.add_argument("--pid", type=lambda s: int(s, 16), default=PID)
-    args = ap.parse_args()
-
-    with Scanner(args.vid, args.pid) as dev:
-        ident = dev.identity()
-        print("model:    %s" % ident["model"])
-        print("firmware: %s" % ident["firmware"])
-        print("serial:   %s" % ident["serial"])
-        if args.info:
-            return 0
-
-        if args.set_clock:
-            dev.set_clock()
-            print("clock set")
-
-        dev.start_stream()
-
-        if args.preview:
-            dev.pump(args.preview)
-            previews = [f for f in dev.frames if not f.is_still]
-            print("captured %d preview frames" % len(previews))
-            if previews:
-                save(previews[-3:], args.outdir, "preview")
-            return 0
-
-        if args.pedal:
-            print("\nwaiting for foot pedal (Ctrl-C to stop)...")
-            try:
-                while True:
-                    stills = dev.wait_for_pedal()
-                    print("\npedal pressed - %d stills:" % len(stills))
-                    save(stills, args.outdir)
-                    dev.frames = [f for f in dev.frames if not f.is_still]
-            except KeyboardInterrupt:
-                print("\nstopping")
-            return 0
-
-        for i in range(args.count):
-            if args.count > 1:
-                print("\nscan %d of %d" % (i + 1, args.count))
-            print("triggering...")
-            stills = dev.scan()
-            if not stills:
-                print("  no stills arrived within %.1f s" % SCAN_TIMEOUT)
-                continue
-            save(stills, args.outdir)
-            dev.frames = [f for f in dev.frames if not f.is_still]
-            if i + 1 < args.count:
-                dev.pump(1.0)
-
-    return 0
-
-
-if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except RuntimeError as e:
-        sys.exit("error: %s" % e)
-    except usb1.USBError as e:
-        sys.exit("USB error: %s" % e)
