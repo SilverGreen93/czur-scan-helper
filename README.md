@@ -1,0 +1,30 @@
+# CZUR Scan Helper
+
+This is a Python application built using PySide6 GUI to enable the CZUR Aura Pro scanner to be used on any operating system.
+
+The original software only supports Windows and MacOS, with Linux support available only for the high-end scanner models. So I reversed engineer the scanner protocol and written this Python application that works on any OS without relying on proprietary software.
+
+The protocol is described here: [PROTOCOL.md](PROTOCOL.md). The protocol might be extended to support the other CZUR scanner models as well. It was tested and confirmed working only wich CZUR Aura Pro.
+
+## Key advantages
+
+- Works natively on Linux (or any other OS: Windows, MacOS) without the need of any proprietary software or drivers.
+- No microphone access. CZUR software can't spy on you. The Aura Pro scanner has a built-in microphone. This Python application ignores it completely.
+
+## Features
+
+### Currently implemented
+
+- Live preview
+- Saving stills to disk automatically
+- Session stills list
+- Laser
+- Pedal trigger
+
+### Not yet implemented
+
+- Auto-cropping of single page
+- Auto-cropping of double page
+- Auto-straightening with laser
+- Auto-masking the finger cots
+- Packaging for release
