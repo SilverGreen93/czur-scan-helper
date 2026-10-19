@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from czur.output import DEFAULT_BASE, DEFAULT_FORMAT, DEFAULT_WIDTH
+from czur.output import DEFAULT_BASE, DEFAULT_FORMAT, DEFAULT_MODE, DEFAULT_WIDTH
 
 # Default scan directory: the repo's scans/ folder (stable regardless of the
 # current working directory).
@@ -58,6 +58,7 @@ class Settings:
         self.base = self._s.value("base", DEFAULT_BASE)
         self.width = self._s.value("width", DEFAULT_WIDTH)
         self.format = self._s.value("format", DEFAULT_FORMAT)
+        self.mode = self._s.value("mode", DEFAULT_MODE)
 
     def save(self):
         """Persist the current values."""
@@ -65,6 +66,7 @@ class Settings:
         self._s.setValue("base", self.base)
         self._s.setValue("width", self.width)
         self._s.setValue("format", self.format)
+        self._s.setValue("mode", self.mode)
 
 
 class SettingsDialog(QDialog):

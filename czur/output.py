@@ -25,6 +25,7 @@ from PIL import Image
 DEFAULT_BASE = "scan"     # base filename: <base>_1.jpg, <base>_1L.jpg, ...
 DEFAULT_WIDTH = 3         # zero-pad width of the scan number (3 -> scan_001)
 DEFAULT_FORMAT = "jpg"    # format of the main image (laser image is always JPG)
+DEFAULT_MODE = "color"    # color mode of the main image (laser image is always color)
 
 # A frame with at least this many pixels (W*H) is the "main" image; anything
 # smaller paired with it is the laser image. 4320x3240 (main) = ~14 Mpx,
@@ -85,7 +86,8 @@ def _next_number(outdir, base):
     return highest + 1
 
 
-def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT):
+def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT,
+         mode=DEFAULT_MODE):
     """Write each frame as ``<base>_<n>.<ext>`` (main) / ``<base>_<n>L.jpg`` (laser).
 
     ``outdir`` is the session directory (already created — see
@@ -96,7 +98,9 @@ def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT):
     overwriting (see :func:`_next_number`). ``width`` is the number of digits
     the scan number is zero-padded to (3 -> ``scan_001``). ``format`` is the
     file type of the **main** image (``jpg`` / ``png`` / ``tiff``); the laser
-    image is always saved as JPEG (``L``).
+    image is always saved as JPEG (``L``). ``mode`` is the color mode applied
+    to the **main** image (``color`` / ``grayscale`` / ``bw``); the laser image
+    is always saved in color.
 
     Returns the list of paths written (in frame order).
     """
@@ -104,6 +108,7 @@ def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT):
     base = base or DEFAULT_BASE
     width = max(1, int(width))
     ext = (format or DEFAULT_FORMAT).lower().lstrip(".")
+    mode = (mode or DEFAULT_MODE).lower()
     paths = []
     n = _next_number(outdir, base) - 1
     i = 0
@@ -120,26 +125,34 @@ def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT):
                 main_f, laser_f = frames[i + 1], frames[i]
             main = os.path.join(outdir, "%s_%s.%s" % (base, num, ext))
             laser = os.path.join(outdir, "%s_%sL.jpg" % (base, num))
-            _write(main_f, main)
-            _write(laser_f, laser)
+            _write(main_f, main, mode)
+            _write(laser_f, laser, "color")
             paths.extend((main, laser))
             i += 2
         else:
             path = os.path.join(outdir, "%s_%s.%s" % (base, num, ext))
-            _write(frames[i], path)
+            _write(frames[i], path, mode)
             paths.append(path)
             i += 1
     return paths
 
 
-def _write(frame, path):
-    """Write *frame* to *path*, converting from the device's JPEG to the format
-    implied by *path*'s extension (JPEG passes the bytes through; PNG / TIFF are
-    decoded and re-encoded with Pillow)."""
+def _write(frame, path, mode=DEFAULT_MODE):
+    """Write *frame* to *path*, converting to the format implied by *path*'s
+    extension and applying *mode* (``color`` / ``grayscale`` / ``bw``) to the
+    image. JPEG + color passes the device's bytes through untouched; any
+    grayscale conversion or PNG/TIFF format decodes the JPEG and re-encodes it
+    with Pillow."""
     fmt = os.path.splitext(path)[1].lower().lstrip(".") or "jpg"
-    if fmt in ("jpg", "jpeg"):
+    pil_fmt = "JPEG" if fmt in ("jpg", "jpeg") else fmt.upper()
+    if pil_fmt == "JPEG" and (mode or DEFAULT_MODE).lower() == DEFAULT_MODE:
         with open(path, "wb") as fh:
             fh.write(frame.data)
         return
     img = Image.open(io.BytesIO(frame.data))
-    img.save(path, format=fmt.upper())
+    mode = (mode or DEFAULT_MODE).lower()
+    if mode == "grayscale":
+        img = img.convert("L")
+    elif mode == "bw":
+        img = img.convert("L").convert("1")
+    img.save(path, format=pil_fmt)

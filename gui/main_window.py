@@ -35,12 +35,14 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QPushButton,
+    QRadioButton,
     QVBoxLayout,
     QWidget,
 )
 
 from czur.device import PID, VID
 from czur.output import new_session_dir, save
+from czur.output import DEFAULT_MODE
 from czur.worker import ERROR, PREVIEWING, SCANNING, STOPPED, ScannerWorker
 from .preview import PreviewPane
 from .settings import Settings, SettingsDialog
@@ -92,6 +94,16 @@ class MainWindow(QMainWindow):
 
         self.preview = PreviewPane()
 
+        # -- left panel: color mode (applies to the main 12 MP image) --------
+        self.rb_color = QRadioButton("Color")
+        self.rb_gray = QRadioButton("Grayscale")
+        self.rb_bw = QRadioButton("Black && white")
+        for rb, m in ((self.rb_color, "color"), (self.rb_gray, "grayscale"), (self.rb_bw, "bw")):
+            rb.setChecked((self.settings.mode or DEFAULT_MODE) == m)
+        self._color_mode = "color"
+        for rb in (self.rb_color, self.rb_gray, self.rb_bw):
+            rb.toggled.connect(self._on_mode_toggled)
+
         self.thumbs = QListWidget()
         self.thumbs.setViewMode(QListWidget.IconMode)
         self.thumbs.setIconSize(QSize(THUMB_W, THUMB_H))
@@ -118,14 +130,26 @@ class MainWindow(QMainWindow):
         controls.addWidget(self.btn_folder)
         controls.addStretch(1)
 
+        mode_widget = QWidget()
+        mode = QVBoxLayout(mode_widget)
+        mode.setContentsMargins(8, 8, 8, 8)
+        mode.addWidget(QLabel("Color mode"))
+        mode.addWidget(self.rb_color)
+        mode.addWidget(self.rb_gray)
+        mode.addWidget(self.rb_bw)
+        mode.addSpacing(8)
+        mode.addStretch(1)
+        mode_widget.setFixedWidth(180)
+
         center = QHBoxLayout()
+        center.addWidget(mode_widget)
         center.addWidget(self.preview, stretch=1)
 
         side_widget = QWidget()
         side = QVBoxLayout(side_widget)
         side.addWidget(QLabel("Session stills"))
         side.addWidget(self.thumbs, stretch=1)
-        side_widget.setFixedWidth(THUMB_W + 40)
+        side_widget.setFixedWidth(THUMB_W + 48)
         center.addWidget(side_widget)
 
         central = QWidget()
@@ -205,11 +229,31 @@ class MainWindow(QMainWindow):
     def _on_settings(self):
         dlg = SettingsDialog(self.settings, self)
         if dlg.exec() == QDialog.Accepted:
+            self._sync_mode_radio()
             # A session in progress keeps its original directory; only the next
             # session (and the "Open folder" target) reflect the new settings.
             self.statusBar().showMessage(
                 "Settings saved. New scan sessions use %s" % self.settings.outdir, 8000
             )
+
+    def _sync_mode_radio(self):
+        """Match the left-panel radio buttons to the persisted color mode."""
+        m = (self.settings.mode or DEFAULT_MODE).lower()
+        self.rb_color.setChecked(m == "color")
+        self.rb_gray.setChecked(m == "grayscale")
+        self.rb_bw.setChecked(m == "bw")
+        self._color_mode = m
+
+    def _on_mode_toggled(self):
+        """Left-panel color mode changed: update the setting (used on next save)."""
+        if self.rb_gray.isChecked():
+            self._color_mode = "grayscale"
+        elif self.rb_bw.isChecked():
+            self._color_mode = "bw"
+        else:
+            self._color_mode = "color"
+        self.settings.mode = self._color_mode
+        self.settings.save()
 
     def _open_path(self, path: str):
         if not os.path.exists(path):
@@ -234,7 +278,9 @@ class MainWindow(QMainWindow):
 
     def _add_thumbnail(self, frame, path: str):
         item = QListWidgetItem(_wrap(os.path.basename(path)))
-        image = _decode_jpeg(frame.data, QSize(THUMB_W, THUMB_H))
+        # Decode the *saved* file (not the raw frame) so the thumbnail matches
+        # the processed image on disk (e.g. grayscale / black & white).
+        image = _decode_image(path, QSize(THUMB_W, THUMB_H))
         if not image.isNull():
             item.setIcon(QIcon(QPixmap.fromImage(image)))
         item.setData(Qt.UserRole, path)
@@ -288,7 +334,7 @@ class MainWindow(QMainWindow):
                 return
         try:
             paths = save(frames, self._session_dir, self.settings.base, self.settings.width,
-                         self.settings.format)
+                         self.settings.format, self._color_mode)
         except OSError as e:
             self._on_error("could not save stills: %s" % e)
             return
@@ -343,6 +389,20 @@ def _wrap(text: str, width: int = 30) -> str:
     if len(text) <= width:
         return text
     return text[:width] + "\n" + text[width:]
+
+
+def _decode_image(path: str, target: QSize) -> QImage:
+    """Decode the image at *path* into a QImage no larger than *target*.
+
+    Reads from disk (any format the file is saved in — JPG / PNG / TIFF) so the
+    thumbnail reflects the saved, color-processed image.
+    """
+    reader = QImageReader(path)
+    reader.setScaledSize(target)
+    image = reader.read()
+    if not image.isNull():
+        return image
+    return QImage(path).scaled(target, Qt.KeepAspectRatio, Qt.SmoothTransformation)
 
 
 def _decode_jpeg(data: bytes, target: QSize) -> QImage:
