@@ -16,11 +16,15 @@ larger one); the ``L`` suffix marks the laser image. See ``GUI_PLAN.md`` Phase 2
 (step 8) and ``PROTOCOL.md`` §3 ("What comes back") for the frame roles.
 """
 
+import io
 import os
 from datetime import datetime
 
+from PIL import Image
+
 DEFAULT_BASE = "scan"     # base filename: <base>_1.jpg, <base>_1L.jpg, ...
 DEFAULT_WIDTH = 3         # zero-pad width of the scan number (3 -> scan_001)
+DEFAULT_FORMAT = "jpg"    # format of the main image (laser image is always JPG)
 
 # A frame with at least this many pixels (W*H) is the "main" image; anything
 # smaller paired with it is the laser image. 4320x3240 (main) = ~14 Mpx,
@@ -81,22 +85,25 @@ def _next_number(outdir, base):
     return highest + 1
 
 
-def save(frames, outdir, base=None, width=DEFAULT_WIDTH):
-    """Write each frame as ``<base>_<n>.jpg`` (main) / ``<base>_<n>L.jpg`` (laser).
+def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT):
+    """Write each frame as ``<base>_<n>.<ext>`` (main) / ``<base>_<n>L.jpg`` (laser).
 
     ``outdir`` is the session directory (already created — see
     :func:`new_session_dir`). ``n`` is the scan number within the session, so
-    the *n*-th trigger produces ``<base>_<n>.jpg`` and, if it carries a laser
+    the *n*-th trigger produces ``<base>_<n>.<ext>`` and, if it carries a laser
     frame, ``<base>_<n>L.jpg``. The number continues from whatever is already
     in the session directory, so successive scans increment instead of
     overwriting (see :func:`_next_number`). ``width`` is the number of digits
-    the scan number is zero-padded to (1 -> ``scan_1``, 3 -> ``scan_001``).
+    the scan number is zero-padded to (3 -> ``scan_001``). ``format`` is the
+    file type of the **main** image (``jpg`` / ``png`` / ``tiff``); the laser
+    image is always saved as JPEG (``L``).
 
     Returns the list of paths written (in frame order).
     """
     os.makedirs(outdir, exist_ok=True)
     base = base or DEFAULT_BASE
     width = max(1, int(width))
+    ext = (format or DEFAULT_FORMAT).lower().lstrip(".")
     paths = []
     n = _next_number(outdir, base) - 1
     i = 0
@@ -111,14 +118,14 @@ def save(frames, outdir, base=None, width=DEFAULT_WIDTH):
                 main_f, laser_f = frames[i], frames[i + 1]
             else:
                 main_f, laser_f = frames[i + 1], frames[i]
-            main = os.path.join(outdir, "%s_%s.jpg" % (base, num))
+            main = os.path.join(outdir, "%s_%s.%s" % (base, num, ext))
             laser = os.path.join(outdir, "%s_%sL.jpg" % (base, num))
             _write(main_f, main)
             _write(laser_f, laser)
             paths.extend((main, laser))
             i += 2
         else:
-            path = os.path.join(outdir, "%s_%s.jpg" % (base, num))
+            path = os.path.join(outdir, "%s_%s.%s" % (base, num, ext))
             _write(frames[i], path)
             paths.append(path)
             i += 1
@@ -126,5 +133,13 @@ def save(frames, outdir, base=None, width=DEFAULT_WIDTH):
 
 
 def _write(frame, path):
-    with open(path, "wb") as fh:
-        fh.write(frame.data)
+    """Write *frame* to *path*, converting from the device's JPEG to the format
+    implied by *path*'s extension (JPEG passes the bytes through; PNG / TIFF are
+    decoded and re-encoded with Pillow)."""
+    fmt = os.path.splitext(path)[1].lower().lstrip(".") or "jpg"
+    if fmt in ("jpg", "jpeg"):
+        with open(path, "wb") as fh:
+            fh.write(frame.data)
+        return
+    img = Image.open(io.BytesIO(frame.data))
+    img.save(path, format=fmt.upper())

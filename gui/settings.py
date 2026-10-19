@@ -30,10 +30,11 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QComboBox,
+    QRadioButton,
     QVBoxLayout,
 )
 
-from czur.output import DEFAULT_BASE, DEFAULT_WIDTH
+from czur.output import DEFAULT_BASE, DEFAULT_FORMAT, DEFAULT_WIDTH
 
 # Default scan directory: the repo's scans/ folder (stable regardless of the
 # current working directory).
@@ -56,12 +57,14 @@ class Settings:
         self.outdir = outdir or self._s.value("outdir", DEFAULT_OUTDIR)
         self.base = self._s.value("base", DEFAULT_BASE)
         self.width = self._s.value("width", DEFAULT_WIDTH)
+        self.format = self._s.value("format", DEFAULT_FORMAT)
 
     def save(self):
         """Persist the current values."""
         self._s.setValue("outdir", self.outdir)
         self._s.setValue("base", self.base)
         self._s.setValue("width", self.width)
+        self._s.setValue("format", self.format)
 
 
 class SettingsDialog(QDialog):
@@ -95,6 +98,17 @@ class SettingsDialog(QDialog):
         self.lbl_digits = QLabel("Digits to use for the scan number (0-padded).")
         self.lbl_digits.setWordWrap(True)
 
+        # -- save file type (main image only; the laser image is always JPG) --
+        self.rb_jpg = QRadioButton("JPG")
+        self.rb_png = QRadioButton("PNG")
+        self.rb_tiff = QRadioButton("TIFF")
+        for rb, fmt in ((self.rb_jpg, "jpg"), (self.rb_png, "png"), (self.rb_tiff, "tiff")):
+            rb.setChecked((settings.format or DEFAULT_FORMAT) == fmt)
+        self.lbl_format = QLabel(
+            "File type of the main (12 MP) image. The laser image is always saved as JPG."
+        )
+        self.lbl_format.setWordWrap(True)
+
         # -- layout -----------------------------------------------------------
         dir_row = QHBoxLayout()
         dir_row.addWidget(self.edt_outdir)
@@ -107,6 +121,10 @@ class SettingsDialog(QDialog):
         form.addRow("", self.lbl_session)
         form.addRow("Number of digits:", self.cmb_width)
         form.addRow("", self.lbl_digits)
+        form.addRow("Save file type:", self.rb_jpg)
+        form.addRow("", self.rb_png)
+        form.addRow("", self.rb_tiff)
+        form.addRow("", self.lbl_format)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._accept)
@@ -130,8 +148,15 @@ class SettingsDialog(QDialog):
             base = DEFAULT_BASE
         outdir = self.edt_outdir.text().strip() or DEFAULT_OUTDIR
         width = max(1, min(9, int(self.cmb_width.currentText())))
+        if self.rb_png.isChecked():
+            fmt = "png"
+        elif self.rb_tiff.isChecked():
+            fmt = "tiff"
+        else:
+            fmt = "jpg"
         self._settings.outdir = outdir
         self._settings.base = base
         self._settings.width = width
+        self._settings.format = fmt
         self._settings.save()
         self.accept()

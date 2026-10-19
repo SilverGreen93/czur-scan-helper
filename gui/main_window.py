@@ -287,7 +287,8 @@ class MainWindow(QMainWindow):
                 self._on_error("could not create session folder: %s" % e)
                 return
         try:
-            paths = save(frames, self._session_dir, self.settings.base, self.settings.width)
+            paths = save(frames, self._session_dir, self.settings.base, self.settings.width,
+                         self.settings.format)
         except OSError as e:
             self._on_error("could not save stills: %s" % e)
             return
