@@ -8,12 +8,10 @@ loop on the main thread (offscreen platform — no window is shown):
     1. window comes up           -> worker identity lands in the status bar
     2. click "Start preview"     -> state "Previewing", buttons re-wired
     3. preview pane paints       -> the coalescing timer produces a pixmap
-    4. pedal toggle logic        -> Scan enabled/disabled per the dependency
-                                    rule (stream running; pedal mode)
-    5. click "Scan"              -> stills are saved to disk AND added as
+    4. click "Scan"              -> stills are saved to disk AND added as
                                     thumbnails
-    6. "Stop preview"            -> state "Idle", preview placeholder
-    7. close window              -> worker thread exits, no leaked handles
+    5. "Stop preview"            -> state "Idle", preview placeholder
+    6. close window              -> worker thread exits, no leaked handles
 
 Run:
 
@@ -93,7 +91,6 @@ def test_gui_smoke():
         wait_for(app, "state=Previewing", 15.0, lambda: win._state == "previewing")
         assert win.btn_preview.text() == "Stop preview"
         assert win.btn_scan.isEnabled(), "Scan must be enabled while previewing"
-        assert win.btn_pedal.isEnabled(), "Pedal must be enabled while previewing"
         print("ok  preview started; controls re-wired")
 
         # 3. the preview pane actually paints a real frame (coalesced)
@@ -103,16 +100,7 @@ def test_gui_smoke():
         assert pm.width() > 100 and pm.height() > 100
         print("ok  preview pane painted %dx%d" % (pm.width(), pm.height()))
 
-        # 4. pedal toggle dependency rule
-        win.btn_pedal.click()                      # pedal mode ON
-        spin(app)
-        assert not win.btn_scan.isEnabled(), "Scan must be disabled in pedal mode"
-        win.btn_pedal.click()                      # pedal mode OFF
-        spin(app)
-        assert win.btn_scan.isEnabled(), "Scan must be re-enabled when pedal mode is off"
-        print("ok  pedal mode toggles the Scan button per the dependency rule")
-
-        # 5. scan: files on disk (in a session subdir) + thumbnails in the list
+        # 4. scan: files on disk (in a session subdir) + thumbnails in the list
         before = win.thumbs.count()
         win.btn_scan.click()
         wait_for(app, "stills saved", 20.0, lambda: win.thumbs.count() >= before + 1)
@@ -129,7 +117,7 @@ def test_gui_smoke():
         assert path and os.path.exists(path), "thumbnail lacks a valid saved path"
         print("ok  thumbnail carries the saved path: %s" % path)
 
-        # 6. stop preview
+        # 5. stop preview
         win.btn_preview.click()
         wait_for(app, "state=Idle", 10.0, lambda: win._state == "stopped")
         assert win.btn_preview.text() == "Start preview"
@@ -137,7 +125,7 @@ def test_gui_smoke():
         assert win.preview.pixmap().isNull(), "preview pane should be cleared"
         print("ok  preview stopped; controls re-wired; pane cleared")
 
-        # 7. clean close
+        # 6. clean close
         win.close()
         assert not win.worker.isRunning(), "worker thread did not exit"
         print("ok  window closed; worker thread exited")

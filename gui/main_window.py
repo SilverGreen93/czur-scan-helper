@@ -82,14 +82,6 @@ class MainWindow(QMainWindow):
         # -- widgets ------------------------------------------------------------
         self.btn_preview = QPushButton("Start preview")
         self.btn_scan = QPushButton("Scan")
-        self.btn_pedal = QPushButton("Pedal mode")
-        self.btn_pedal.setCheckable(True)
-        self.btn_pedal.setToolTip(
-            "Wait for the foot pedal instead of the Scan button. "
-            "Press the pedal on the scanner to capture."
-        )
-        self.btn_clock = QPushButton("Set clock")
-        self.btn_clock.setToolTip("Sync the scanner's clock to this computer's clock")
         self.btn_folder = QPushButton("Open folder")
 
         self.preview = PreviewPane()
@@ -124,9 +116,7 @@ class MainWindow(QMainWindow):
         controls = QHBoxLayout()
         controls.addWidget(self.btn_preview)
         controls.addWidget(self.btn_scan)
-        controls.addWidget(self.btn_pedal)
         controls.addSpacing(16)
-        controls.addWidget(self.btn_clock)
         controls.addWidget(self.btn_folder)
         controls.addStretch(1)
 
@@ -186,16 +176,13 @@ class MainWindow(QMainWindow):
         self.worker.log.connect(self._on_log)
         self.worker.error.connect(self._on_error)
 
-        # Space = Scan (a foot-pedal-style shortcut). Only fires while the Scan
-        # button is enabled (i.e. previewing and not in pedal mode).
+        # Space = Scan. Only fires while the Scan button is enabled (previewing).
         self.scn_scan = QShortcut(QKeySequence(Qt.Key_Space), self)
         self.scn_scan.setContext(Qt.ShortcutContext.WindowShortcut)
         self.scn_scan.activated.connect(self._on_scan_shortcut)
 
         self.btn_preview.clicked.connect(self._on_preview_clicked)
         self.btn_scan.clicked.connect(self._on_scan_clicked)
-        self.btn_pedal.toggled.connect(self._on_pedal_toggled)
-        self.btn_clock.clicked.connect(self._on_clock_clicked)
         self.btn_folder.clicked.connect(self._on_folder_clicked)
 
         self._apply_state(STOPPED)
@@ -217,22 +204,6 @@ class MainWindow(QMainWindow):
         """Space bar triggers Scan (only while the button is enabled)."""
         if self.btn_scan.isEnabled():
             self._on_scan_clicked()
-
-    def _on_pedal_toggled(self, on: bool):
-        # One code path covers both scan and pedal (the worker flushes stills
-        # whenever the stream goes quiet); the GUI only decides whether to
-        # trigger. In pedal mode the Scan button is retired so the two can't
-        # be confused.
-        running = self._state in (PREVIEWING, SCANNING)
-        self.btn_scan.setEnabled(running and not on)
-        self.statusBar().showMessage(
-            "Pedal mode on — press the foot pedal on the scanner to capture"
-            if on else "Pedal mode off",
-            8000,
-        )
-
-    def _on_clock_clicked(self):
-        self.worker.set_clock()
 
     def _on_folder_clicked(self):
         self._open_path(self._session_dir or self.settings.outdir)
@@ -318,18 +289,14 @@ class MainWindow(QMainWindow):
             self.btn_preview.setText("Start preview")
             self.btn_preview.setEnabled(True)
             self.btn_scan.setEnabled(False)
-            self.btn_pedal.setEnabled(False)
-            self.btn_pedal.setChecked(False)
         elif state in (PREVIEWING, SCANNING):
             self.btn_preview.setText("Stop preview")
             self.btn_preview.setEnabled(True)
-            self.btn_pedal.setEnabled(True)
-            self.btn_scan.setEnabled(state == PREVIEWING and not self.btn_pedal.isChecked())
+            self.btn_scan.setEnabled(state == PREVIEWING)
         elif state == ERROR:
             self.btn_preview.setText("Retry")
             self.btn_preview.setEnabled(True)
             self.btn_scan.setEnabled(False)
-            self.btn_pedal.setEnabled(False)
 
     def _on_stills(self, frames: list):
         # One scan session per app launch: the folder is created on the first
