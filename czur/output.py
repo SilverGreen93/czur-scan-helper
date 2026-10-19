@@ -54,20 +54,45 @@ def new_session_dir(base_dir, base=None, when=None):
     return outdir
 
 
+def _next_number(outdir, base):
+    """1 + the highest existing scan number in *outdir*.
+
+    Scans in a session arrive in separate batches (one per trigger), so the
+    counter must persist across :func:`save` calls. Deriving it from the files
+    already on disk keeps each call independent and avoids overwriting earlier
+    scans (``scan_1.jpg``, then ``scan_2.jpg``, …).
+    """
+    try:
+        names = os.listdir(outdir)
+    except OSError:
+        return 1
+    highest = 0
+    prefix = "%s_" % base
+    for name in names:
+        if not name.startswith(prefix) or not name.endswith(".jpg"):
+            continue
+        stem = name[len(prefix):-4]          # e.g. "1", "2L"
+        if stem and stem[0].isdigit():
+            highest = max(highest, int(stem[0]))
+    return highest + 1
+
+
 def save(frames, outdir, base=None):
     """Write each frame as ``<base>_<n>.jpg`` (main) / ``<base>_<n>L.jpg`` (laser).
 
     ``outdir`` is the session directory (already created — see
     :func:`new_session_dir`). ``n`` is the scan number within the session, so
     the *n*-th trigger produces ``<base>_<n>.jpg`` and, if it carries a laser
-    frame, ``<base>_<n>L.jpg``.
+    frame, ``<base>_<n>L.jpg``. The number continues from whatever is already
+    in the session directory, so successive scans increment instead of
+    overwriting (see :func:`_next_number`).
 
     Returns the list of paths written (in frame order).
     """
     os.makedirs(outdir, exist_ok=True)
     base = base or DEFAULT_BASE
     paths = []
-    n = 0
+    n = _next_number(outdir, base) - 1
     i = 0
     total = len(frames)
     while i < total:

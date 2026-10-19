@@ -78,6 +78,12 @@ class SettingsDialog(QDialog):
         self.edt_base = QLineEdit(settings.base)
         self.lbl_example = QLabel("Example: %s_1.jpg" % (settings.base))
         self.lbl_example.setWordWrap(True)
+        self.lbl_session = QLabel(
+            "Each scan session stores its files in a new subfolder under the "
+            "scan directory, named from the time the session started "
+            "(e.g. %s_20261019_143000)." % (settings.base)
+        )
+        self.lbl_session.setWordWrap(True)
 
         # -- layout -----------------------------------------------------------
         dir_row = QHBoxLayout()
@@ -88,6 +94,7 @@ class SettingsDialog(QDialog):
         form.addRow("Scan directory:", dir_row)
         form.addRow("Base filename:", self.edt_base)
         form.addRow("", self.lbl_example)
+        form.addRow("", self.lbl_session)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._accept)
