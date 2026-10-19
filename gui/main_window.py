@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMainWindow,
     QMenu,
+    QMessageBox,
     QPushButton,
     QRadioButton,
     QVBoxLayout,
@@ -255,8 +256,30 @@ class MainWindow(QMainWindow):
             return
         menu = QMenu(self)
         menu.addAction("Open image", lambda: self._on_thumb_activated(item))
+        menu.addSeparator()
+        menu.addAction("Delete", lambda: self._delete_thumbnail(item))
         menu.addAction("Open folder", lambda: self._open_path(self.outdir))
         menu.exec(self.thumbs.mapToGlobal(pos))
+
+    def _delete_thumbnail(self, item: QListWidgetItem):
+        """Delete a captured still: remove the file from disk + its list entry."""
+        path = item.data(Qt.UserRole)
+        name = os.path.basename(path or item.text())
+        reply = QMessageBox.question(
+            self, "Delete scan",
+            "Delete %s?\nThe file will be permanently removed." % name,
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        if reply != QMessageBox.Yes:
+            return
+        if path and os.path.exists(path):
+            try:
+                os.remove(path)
+            except OSError as e:
+                self._on_error("could not delete %s: %s" % (name, e))
+                return
+        self.thumbs.takeItem(self.thumbs.row(item))
+        self.statusBar().showMessage("Deleted %s" % name, 8000)
 
     def _add_thumbnail(self, frame, path: str):
         item = QListWidgetItem(_wrap(os.path.basename(path)))
