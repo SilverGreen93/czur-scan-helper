@@ -24,7 +24,7 @@ import os
 import time
 
 from PySide6.QtCore import QBuffer, QIODevice, QSize, Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtGui import QAction, QIcon, QImage, QImageReader, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
@@ -186,6 +186,12 @@ class MainWindow(QMainWindow):
         self.worker.log.connect(self._on_log)
         self.worker.error.connect(self._on_error)
 
+        # Space = Scan (a foot-pedal-style shortcut). Only fires while the Scan
+        # button is enabled (i.e. previewing and not in pedal mode).
+        self.scn_scan = QShortcut(QKeySequence(Qt.Key_Space), self)
+        self.scn_scan.setContext(Qt.ShortcutContext.WindowShortcut)
+        self.scn_scan.activated.connect(self._on_scan_shortcut)
+
         self.btn_preview.clicked.connect(self._on_preview_clicked)
         self.btn_scan.clicked.connect(self._on_scan_clicked)
         self.btn_pedal.toggled.connect(self._on_pedal_toggled)
@@ -206,6 +212,11 @@ class MainWindow(QMainWindow):
 
     def _on_scan_clicked(self):
         self.worker.trigger()
+
+    def _on_scan_shortcut(self):
+        """Space bar triggers Scan (only while the button is enabled)."""
+        if self.btn_scan.isEnabled():
+            self._on_scan_clicked()
 
     def _on_pedal_toggled(self, on: bool):
         # One code path covers both scan and pedal (the worker flushes stills
