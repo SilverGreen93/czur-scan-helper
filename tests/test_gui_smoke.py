@@ -105,13 +105,17 @@ def test_gui_smoke():
         win.btn_scan.click()
         wait_for(app, "stills saved", 20.0, lambda: win.thumbs.count() >= before + 1)
         # Still files land in a session folder under outdir (Phase 2 naming).
+        # Both the main and the laser file are written to disk, but only the
+        # main (non-laser) image gets a thumbnail in the panel.
         sess = win._session_dir
         assert sess and os.path.isdir(sess), "session dir not created: %r" % sess
         saved = [f for f in os.listdir(sess) if f.endswith(".jpg")]
+        mains = [f for f in saved if "L.jpg" not in f]
         assert saved, "no still files were written to %s" % sess
-        assert win.thumbs.count() == before + len(saved)
+        assert win.thumbs.count() == before + len(mains), \
+            "panel should hold one thumbnail per main image (not the laser)"
         print("ok  session dir: %s" % os.path.basename(sess))
-        print("ok  saved %d still(s): %s" % (len(saved), saved))
+        print("ok  saved %d still(s) to disk, %d in panel: %s" % (len(saved), len(mains), saved))
         item = win.thumbs.item(win.thumbs.count() - 1)
         path = item.data(Qt.UserRole)
         assert path and os.path.exists(path), "thumbnail lacks a valid saved path"

@@ -42,7 +42,7 @@ from PySide6.QtWidgets import (
 )
 
 from czur.device import PID, VID
-from czur.output import new_session_dir, save
+from czur.output import is_main_frame, new_session_dir, save
 from czur.output import DEFAULT_MODE
 from czur.worker import ERROR, PREVIEWING, SCANNING, STOPPED, ScannerWorker
 from .preview import PreviewPane
@@ -262,22 +262,27 @@ class MainWindow(QMainWindow):
         menu.exec(self.thumbs.mapToGlobal(pos))
 
     def _delete_thumbnail(self, item: QListWidgetItem):
-        """Delete a captured still: remove the file from disk + its list entry."""
+        """Delete a captured still: remove the main file + its paired laser file
+        from disk, then drop the list entry."""
         path = item.data(Qt.UserRole)
         name = os.path.basename(path or item.text())
+        laser = _paired_laser_path(path)
+        note = " (plus its laser image, %s)" % os.path.basename(laser) if laser else ""
+        files = "files" if laser else "file"
         reply = QMessageBox.question(
             self, "Delete scan",
-            "Delete %s?\nThe file will be permanently removed." % name,
+            "Delete %s%s?\nThe %s will be permanently removed." % (name, note, files),
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         )
         if reply != QMessageBox.Yes:
             return
-        if path and os.path.exists(path):
-            try:
-                os.remove(path)
-            except OSError as e:
-                self._on_error("could not delete %s: %s" % (name, e))
-                return
+        for p in (path, laser):
+            if p and os.path.exists(p):
+                try:
+                    os.remove(p)
+                except OSError as e:
+                    self._on_error("could not delete %s: %s" % (os.path.basename(p), e))
+                    return
         self.thumbs.takeItem(self.thumbs.row(item))
         self.statusBar().showMessage("Deleted %s" % name, 8000)
 
@@ -339,8 +344,11 @@ class MainWindow(QMainWindow):
         except OSError as e:
             self._on_error("could not save stills: %s" % e)
             return
+        # Only the full 12 MP image gets a thumbnail — the laser image (saved as
+        # ``<n>L.jpg``) is a byproduct and is intentionally kept out of the panel.
         for frame, path in zip(frames, paths):
-            self._add_thumbnail(frame, path)
+            if is_main_frame(frame):
+                self._add_thumbnail(frame, path)
         self.statusBar().showMessage(
             "Saved %d still(s) to %s" % (len(paths), os.path.basename(self._session_dir)), 10000
         )
@@ -377,6 +385,24 @@ class MainWindow(QMainWindow):
         self._closing = True
         self.worker.stop()          # closes the device on the worker thread
         event.accept()
+
+
+def _paired_laser_path(path: str) -> str:
+    """Return the laser-image path paired with a main image path, or ``""``.
+
+    A main image is ``<base>_<num>.<ext>`` and its laser twin is
+    ``<base>_<num>L.jpg`` in the same directory (see ``czur.output.save``).
+    Only the main image appears in the panel, but deleting it should also drop
+    the laser byproduct. Returns ``""`` if *path* is missing, empty, or is
+    itself a laser file (no twin to remove).
+    """
+    if not path:
+        return ""
+    directory, fname = os.path.split(path)
+    stem, ext = os.path.splitext(fname)
+    if not ext.lower() or stem.endswith("L"):
+        return ""
+    return os.path.join(directory, "%sL.jpg" % stem)
 
 
 def _wrap(text: str, width: int = 30) -> str:
