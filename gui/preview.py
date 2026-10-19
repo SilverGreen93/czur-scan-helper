@@ -1,8 +1,9 @@
 """
 gui.preview — the live-preview pane.
 
-v1 is a ``QLabel`` with ``setScaledContents`` (a ``QGraphicsView`` with
-zoom/fit is the planned upgrade). Frames are decoded and repainted at most
+v1 is a ``QLabel`` that scales each frame to fit (preserving aspect ratio;
+a ``QGraphicsView`` with zoom/fit is the planned upgrade). Frames are
+decoded and repainted at most
 every 33 ms: incoming frames are parked as "pending" and a single-shot
 ``QTimer`` coalesces bursts into one repaint, dropping any stale frame that
 arrived in between.
@@ -23,7 +24,6 @@ class PreviewPane(QLabel):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setScaledContents(True)
         self.setAlignment(Qt.AlignCenter)
         self.setMinimumSize(480, 360)
         self.setStyleSheet(
@@ -58,13 +58,26 @@ class PreviewPane(QLabel):
 
     # -- internals ---------------------------------------------------------------
 
+    def _fit_pixmap(self, pixmap: QPixmap) -> QPixmap:
+        """Scale *pixmap* down to fit the label, keeping its aspect ratio.
+
+        The pixmap is never enlarged; it is only shrunk to fit the available
+        space (the label is centred), so the frame is never stretched.
+        """
+        target = self.size()
+        if target.width() <= 0 or target.height() <= 0:
+            return pixmap
+        return pixmap.scaled(
+            target, Qt.KeepAspectRatio, Qt.SmoothTransformation
+        )
+
     def _paint_latest(self):
         frame, self._pending = self._pending, None
         if frame is None:
             return
         image = QImage.fromData(frame.data)
         if image.isNull():
-            self.set_placeholder("Preview frame was not a decodable JPEG")
+            self._show_placeholder("Preview frame was not a decodable JPEG")
             return
         self.setText("")
-        self.setPixmap(QPixmap.fromImage(image))
+        self.setPixmap(self._fit_pixmap(QPixmap.fromImage(image)))
