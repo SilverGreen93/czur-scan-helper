@@ -27,6 +27,7 @@ from PySide6.QtCore import QBuffer, QIODevice, QSize, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtGui import QAction, QIcon, QImage, QImageReader, QPixmap
 from PySide6.QtWidgets import (
+    QCheckBox,
     QDialog,
     QHBoxLayout,
     QLabel,
@@ -97,6 +98,12 @@ class MainWindow(QMainWindow):
         for rb in (self.rb_color, self.rb_gray, self.rb_bw):
             rb.toggled.connect(self._on_mode_toggled)
 
+        # Auto-crop: detect the page and drop the desk margin (applies to both
+        # the main 12 MP image and the laser image).
+        self.chk_crop = QCheckBox("Auto-crop")
+        self.chk_crop.setChecked(bool(self.settings.crop))
+        self.chk_crop.toggled.connect(self._on_crop_toggled)
+
         self.thumbs = QListWidget()
         self.thumbs.setViewMode(QListWidget.IconMode)
         self.thumbs.setIconSize(QSize(THUMB_W, THUMB_H))
@@ -128,6 +135,9 @@ class MainWindow(QMainWindow):
         mode.addWidget(self.rb_color)
         mode.addWidget(self.rb_gray)
         mode.addWidget(self.rb_bw)
+        mode.addSpacing(8)
+        mode.addWidget(QLabel("Page"))
+        mode.addWidget(self.chk_crop)
         mode.addSpacing(8)
         mode.addStretch(1)
         mode_widget.setFixedWidth(180)
@@ -238,6 +248,11 @@ class MainWindow(QMainWindow):
         self.settings.mode = self._color_mode
         self.settings.save()
 
+    def _on_crop_toggled(self):
+        """Left-panel auto-crop changed: persist the setting (used on next save)."""
+        self.settings.crop = bool(self.chk_crop.isChecked())
+        self.settings.save()
+
     def _open_path(self, path: str):
         if not os.path.exists(path):
             os.makedirs(path, exist_ok=True)
@@ -340,7 +355,7 @@ class MainWindow(QMainWindow):
                 return
         try:
             paths = save(frames, self._session_dir, self.settings.base, self.settings.width,
-                         self.settings.format, self._color_mode)
+                         self.settings.format, self._color_mode, self.settings.crop)
         except OSError as e:
             self._on_error("could not save stills: %s" % e)
             return

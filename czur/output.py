@@ -22,10 +22,13 @@ from datetime import datetime
 
 from PIL import Image
 
+from . import crop as _crop
+
 DEFAULT_BASE = "scan"     # base filename: <base>_1.jpg, <base>_1L.jpg, ...
 DEFAULT_WIDTH = 3         # zero-pad width of the scan number (3 -> scan_001)
 DEFAULT_FORMAT = "jpg"    # format of the main image (laser image is always JPG)
 DEFAULT_MODE = "color"    # color mode of the main image (laser image is always color)
+DEFAULT_CROP = True       # auto-crop the page (detect the sheet, drop the desk margin)
 
 # A frame with at least this many pixels (W*H) is the "main" image; anything
 # smaller paired with it is the laser image. 4320x3240 (main) = ~14 Mpx,
@@ -87,7 +90,7 @@ def _next_number(outdir, base):
 
 
 def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT,
-         mode=DEFAULT_MODE):
+         mode=DEFAULT_MODE, crop=DEFAULT_CROP):
     """Write each frame as ``<base>_<n>.<ext>`` (main) / ``<base>_<n>L.jpg`` (laser).
 
     ``outdir`` is the session directory (already created — see
@@ -100,7 +103,9 @@ def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT,
     file type of the **main** image (``jpg`` / ``png`` / ``tiff``); the laser
     image is always saved as JPEG (``L``). ``mode`` is the color mode applied
     to the **main** image (``color`` / ``grayscale`` / ``bw``); the laser image
-    is always saved in color.
+    is always saved in color. ``crop`` (default :data:`DEFAULT_CROP`) auto-crops
+    each frame to the detected page — dropping the desk margin — and is applied
+    to **both** the main and the laser image.
 
     Returns the list of paths written (in frame order).
     """
@@ -125,34 +130,48 @@ def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT,
                 main_f, laser_f = frames[i + 1], frames[i]
             main = os.path.join(outdir, "%s_%s.%s" % (base, num, ext))
             laser = os.path.join(outdir, "%s_%sL.jpg" % (base, num))
-            _write(main_f, main, mode)
-            _write(laser_f, laser, "color")
+            _write(main_f, main, mode, crop)
+            _write(laser_f, laser, "color", crop)
             paths.extend((main, laser))
             i += 2
         else:
             path = os.path.join(outdir, "%s_%s.%s" % (base, num, ext))
-            _write(frames[i], path, mode)
+            _write(frames[i], path, mode, crop)
             paths.append(path)
             i += 1
     return paths
 
 
-def _write(frame, path, mode=DEFAULT_MODE):
+def _write(frame, path, mode=DEFAULT_MODE, crop=DEFAULT_CROP):
     """Write *frame* to *path*, converting to the format implied by *path*'s
     extension and applying *mode* (``color`` / ``grayscale`` / ``bw``) to the
     image. JPEG + color passes the device's bytes through untouched; any
     grayscale conversion or PNG/TIFF format decodes the JPEG and re-encodes it
-    with Pillow."""
+    with Pillow. If *crop* is true, the page is auto-detected and cropped to a
+    rectangle (desk margin discarded) before any color conversion; a frame with
+    no detectable page is written as-is (never lost)."""
     fmt = os.path.splitext(path)[1].lower().lstrip(".") or "jpg"
     pil_fmt = "JPEG" if fmt in ("jpg", "jpeg") else fmt.upper()
-    if pil_fmt == "JPEG" and (mode or DEFAULT_MODE).lower() == DEFAULT_MODE:
+    mode = (mode or DEFAULT_MODE).lower()
+
+    # Fast path: JPEG + color + no crop is a raw byte pass-through (the common
+    # default), so we never touch Pillow or the detector.
+    if not crop and pil_fmt == "JPEG" and mode == DEFAULT_MODE:
         with open(path, "wb") as fh:
             fh.write(frame.data)
         return
+
     img = Image.open(io.BytesIO(frame.data))
-    mode = (mode or DEFAULT_MODE).lower()
+    if crop:
+        try:
+            img = _crop.crop_image(img)
+        except Exception:
+            # A crop failure (odd frame, detector hiccup) must never drop a scan.
+            img = Image.open(io.BytesIO(frame.data))
     if mode == "grayscale":
         img = img.convert("L")
     elif mode == "bw":
         img = img.convert("L").convert("1")
+    if pil_fmt == "JPEG":
+        img = img.convert("RGB") if img.mode in ("L", "1", "P") else img
     img.save(path, format=pil_fmt)
