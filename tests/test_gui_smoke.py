@@ -112,13 +112,17 @@ def test_gui_smoke():
         assert win.btn_scan.isEnabled(), "Scan must be re-enabled when pedal mode is off"
         print("ok  pedal mode toggles the Scan button per the dependency rule")
 
-        # 5. scan: files on disk + thumbnails in the list
+        # 5. scan: files on disk (in a session subdir) + thumbnails in the list
         before = win.thumbs.count()
         win.btn_scan.click()
         wait_for(app, "stills saved", 20.0, lambda: win.thumbs.count() >= before + 1)
-        saved = [f for f in os.listdir(outdir) if f.endswith(".jpg")]
-        assert saved, "no still files were written to %s" % outdir
+        # Still files land in a session folder under outdir (Phase 2 naming).
+        sess = win._session_dir
+        assert sess and os.path.isdir(sess), "session dir not created: %r" % sess
+        saved = [f for f in os.listdir(sess) if f.endswith(".jpg")]
+        assert saved, "no still files were written to %s" % sess
         assert win.thumbs.count() == before + len(saved)
+        print("ok  session dir: %s" % os.path.basename(sess))
         print("ok  saved %d still(s): %s" % (len(saved), saved))
         item = win.thumbs.item(win.thumbs.count() - 1)
         path = item.data(Qt.UserRole)

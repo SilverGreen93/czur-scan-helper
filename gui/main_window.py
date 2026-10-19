@@ -27,6 +27,7 @@ from PySide6.QtCore import QBuffer, QIODevice, QSize, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtGui import QAction, QIcon, QImage, QImageReader, QPixmap
 from PySide6.QtWidgets import (
+    QDialog,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -39,9 +40,10 @@ from PySide6.QtWidgets import (
 )
 
 from czur.device import PID, VID
-from czur.output import save
+from czur.output import new_session_dir, save
 from czur.worker import ERROR, PREVIEWING, SCANNING, STOPPED, ScannerWorker
 from .preview import PreviewPane
+from .settings import Settings, SettingsDialog
 
 THUMB_W = 192     # px, thumbnail width (4:3 landscape, matching the stills)
 THUMB_H = 144     # px, thumbnail height (192 x 144 = 4:3)
@@ -68,6 +70,8 @@ class MainWindow(QMainWindow):
         self._closing = False
         self._last_stats = None
         self._last_stats_t = None
+        self._session_dir = None    # current scan-session directory (None until preview starts)
+        self.settings = Settings(outdir=outdir)
         self.setWindowTitle("CZUR Scan Helper")
         self.resize(1100, 720)
 
@@ -133,8 +137,7 @@ class MainWindow(QMainWindow):
         # -- menu bar -----------------------------------------------------------
         file_menu = self.menuBar().addMenu("&File")
         self.act_settings = QAction("Settings…", self)
-        self.act_settings.setEnabled(False)   # implemented in Phase 2
-        self.act_settings.setToolTip("Arrives in Phase 2 (QSettings persistence)")
+        self.act_settings.triggered.connect(self._on_settings)
         file_menu.addAction(self.act_settings)
         file_menu.addSeparator()
         file_menu.addAction("Quit", self.close)
@@ -197,7 +200,16 @@ class MainWindow(QMainWindow):
         self.worker.set_clock()
 
     def _on_folder_clicked(self):
-        self._open_path(self.outdir)
+        self._open_path(self._session_dir or self.settings.outdir)
+
+    def _on_settings(self):
+        dlg = SettingsDialog(self.settings, self)
+        if dlg.exec() == QDialog.Accepted:
+            # A session in progress keeps its original directory; only the next
+            # session (and the "Open folder" target) reflect the new settings.
+            self.statusBar().showMessage(
+                "Settings saved. New scan sessions use %s" % self.settings.outdir, 8000
+            )
 
     def _open_path(self, path: str):
         if not os.path.exists(path):
@@ -241,8 +253,19 @@ class MainWindow(QMainWindow):
         self._state = state
         self.lbl_state.setText(_STATE_TEXT.get(state, state))
         self._apply_state(state)
-        if state == STOPPED:
+        if state in (PREVIEWING, SCANNING):
+            # A scan session starts the moment the preview runs. Create its
+            # directory (named from this time) so stills saved during the run
+            # all land in one place, e.g. <base>_<timestamp>/<base>_1.jpg.
+            if self._session_dir is None:
+                try:
+                    self._session_dir = new_session_dir(self.settings.outdir, self.settings.base)
+                    self.statusBar().showMessage("Session: %s" % os.path.basename(self._session_dir), 6000)
+                except OSError as e:
+                    self._on_error("could not create session folder: %s" % e)
+        elif state == STOPPED:
             self.preview.clear()
+            self._session_dir = None
 
     def _apply_state(self, state: str):
         if state == STOPPED:
@@ -263,15 +286,22 @@ class MainWindow(QMainWindow):
             self.btn_pedal.setEnabled(False)
 
     def _on_stills(self, frames: list):
+        if self._session_dir is None:
+            # No active session (defensive — stills only arrive while previewing).
+            try:
+                self._session_dir = new_session_dir(self.settings.outdir, self.settings.base)
+            except OSError as e:
+                self._on_error("could not create session folder: %s" % e)
+                return
         try:
-            paths = save(frames, self.outdir)
+            paths = save(frames, self._session_dir, self.settings.base)
         except OSError as e:
             self._on_error("could not save stills: %s" % e)
             return
         for frame, path in zip(frames, paths):
             self._add_thumbnail(frame, path)
         self.statusBar().showMessage(
-            "Saved %d still(s) to %s" % (len(paths), self.outdir), 10000
+            "Saved %d still(s) to %s" % (len(paths), os.path.basename(self._session_dir)), 10000
         )
 
     def _on_stats(self, stats: dict):

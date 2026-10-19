@@ -1,0 +1,116 @@
+"""
+gui.settings — the settings dialog + QSettings persistence.
+
+Two pieces:
+
+* :class:`Settings` — a thin, Qt-free-friendly wrapper over ``QSettings`` that
+  holds the two user-configurable values (scan base directory and the base
+  filename prefix). It is the single source of truth so the main window, the
+  output naming and the dialog all agree.
+* :class:`SettingsDialog` — the modal dialog (scan directory text box + Browse
+  button, base-filename text box with an example) with OK / Cancel.
+
+Persistence uses ``QSettings`` (org "czur-scan-helper", app "CZUR Scan
+Helper"), so values survive across runs. Resolution is *not* a setting — the
+device fixes MJPEG 1536x1152 preview / 4320x3240 stills (see GUI_PLAN.md §5).
+"""
+
+from __future__ import annotations
+
+import os
+
+from PySide6.QtCore import QSettings
+from PySide6.QtWidgets import (
+    QDialog,
+    QDialogButtonBox,
+    QFileDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QVBoxLayout,
+)
+
+from czur.output import DEFAULT_BASE
+
+# Default scan directory: the repo's scans/ folder (stable regardless of the
+# current working directory).
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_OUTDIR = os.path.join(_REPO_ROOT, "scans")
+
+
+class Settings:
+    """The user-configurable settings, backed by :class:`QSettings`.
+
+    Attributes:
+        outdir (str): base directory where scan-session folders are created.
+        base (str): base filename; files are ``<base>_<n>.jpg`` / ``<base>_<n>L.jpg``.
+    """
+
+    def __init__(self, settings: QSettings | None = None, outdir: str | None = None):
+        self._s = settings or QSettings()
+        # An explicit outdir (e.g. passed by the main window for testability)
+        # takes precedence over the persisted value.
+        self.outdir = outdir or self._s.value("outdir", DEFAULT_OUTDIR)
+        self.base = self._s.value("base", DEFAULT_BASE)
+
+    def save(self):
+        """Persist the current values."""
+        self._s.setValue("outdir", self.outdir)
+        self._s.setValue("base", self.base)
+
+
+class SettingsDialog(QDialog):
+    """Modal dialog for the two settings (scan directory + base filename)."""
+
+    def __init__(self, settings: Settings, parent=None):
+        super().__init__(parent)
+        self._settings = settings
+        self.setWindowTitle("Settings")
+
+        # -- scan directory ---------------------------------------------------
+        self.edt_outdir = QLineEdit(settings.outdir)
+        self.btn_browse = QPushButton("Browse…")
+        self.btn_browse.clicked.connect(self._browse)
+
+        # -- base filename ----------------------------------------------------
+        self.edt_base = QLineEdit(settings.base)
+        self.lbl_example = QLabel("Example: %s_1.jpg" % (settings.base))
+        self.lbl_example.setWordWrap(True)
+
+        # -- layout -----------------------------------------------------------
+        dir_row = QHBoxLayout()
+        dir_row.addWidget(self.edt_outdir)
+        dir_row.addWidget(self.btn_browse)
+
+        form = QFormLayout()
+        form.addRow("Scan directory:", dir_row)
+        form.addRow("Base filename:", self.edt_base)
+        form.addRow("", self.lbl_example)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self._accept)
+        buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout()
+        layout.addLayout(form)
+        layout.addWidget(buttons)
+        self.setLayout(layout)
+
+    def _browse(self):
+        d = QFileDialog.getExistingDirectory(
+            self, "Choose scan directory", self.edt_outdir.text()
+        )
+        if d:
+            self.edt_outdir.setText(d)
+
+    def _accept(self):
+        base = self.edt_base.text().strip()
+        if not base:
+            base = DEFAULT_BASE
+        outdir = self.edt_outdir.text().strip() or DEFAULT_OUTDIR
+        self._settings.outdir = outdir
+        self._settings.base = base
+        self._settings.save()
+        self.accept()
