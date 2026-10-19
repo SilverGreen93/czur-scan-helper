@@ -70,7 +70,7 @@ class MainWindow(QMainWindow):
         self._closing = False
         self._last_stats = None
         self._last_stats_t = None
-        self._session_dir = None    # current scan-session directory (None until preview starts)
+        self._session_dir = None    # current scan-session directory (None until the first scan)
         self.settings = Settings(outdir=outdir)
         self.setWindowTitle("CZUR Scan Helper")
         self.resize(1100, 720)
@@ -253,19 +253,8 @@ class MainWindow(QMainWindow):
         self._state = state
         self.lbl_state.setText(_STATE_TEXT.get(state, state))
         self._apply_state(state)
-        if state in (PREVIEWING, SCANNING):
-            # A scan session starts the moment the preview runs. Create its
-            # directory (named from this time) so stills saved during the run
-            # all land in one place, e.g. <base>_<timestamp>/<base>_1.jpg.
-            if self._session_dir is None:
-                try:
-                    self._session_dir = new_session_dir(self.settings.outdir, self.settings.base)
-                    self.statusBar().showMessage("Session: %s" % os.path.basename(self._session_dir), 6000)
-                except OSError as e:
-                    self._on_error("could not create session folder: %s" % e)
-        elif state == STOPPED:
+        if state == STOPPED:
             self.preview.clear()
-            self._session_dir = None
 
     def _apply_state(self, state: str):
         if state == STOPPED:
@@ -286,10 +275,14 @@ class MainWindow(QMainWindow):
             self.btn_pedal.setEnabled(False)
 
     def _on_stills(self, frames: list):
+        # One scan session per app launch: the folder is created on the first
+        # scan and reused for every subsequent scan (even across preview
+        # start/stop). It is never re-created, so the scan number just
+        # increments within the same folder.
         if self._session_dir is None:
-            # No active session (defensive — stills only arrive while previewing).
             try:
                 self._session_dir = new_session_dir(self.settings.outdir, self.settings.base)
+                self.statusBar().showMessage("Session: %s" % os.path.basename(self._session_dir), 6000)
             except OSError as e:
                 self._on_error("could not create session folder: %s" % e)
                 return
