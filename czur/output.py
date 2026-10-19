@@ -20,6 +20,7 @@ import os
 from datetime import datetime
 
 DEFAULT_BASE = "scan"     # base filename: <base>_1.jpg, <base>_1L.jpg, ...
+DEFAULT_WIDTH = 3         # zero-pad width of the scan number (3 -> scan_001)
 
 # A frame with at least this many pixels (W*H) is the "main" image; anything
 # smaller paired with it is the laser image. 4320x3240 (main) = ~14 Mpx,
@@ -71,13 +72,16 @@ def _next_number(outdir, base):
     for name in names:
         if not name.startswith(prefix) or not name.endswith(".jpg"):
             continue
-        stem = name[len(prefix):-4]          # e.g. "1", "2L"
-        if stem and stem[0].isdigit():
-            highest = max(highest, int(stem[0]))
+        stem = name[len(prefix):-4]          # e.g. "1", "2L", "007"
+        # Read the whole numeric part (ignore a trailing "L"). Zero-padded
+        # multi-digit numbers (e.g. "007") must be parsed in full.
+        num = stem[:-1] if stem.endswith("L") else stem
+        if num.isdigit():
+            highest = max(highest, int(num))
     return highest + 1
 
 
-def save(frames, outdir, base=None):
+def save(frames, outdir, base=None, width=DEFAULT_WIDTH):
     """Write each frame as ``<base>_<n>.jpg`` (main) / ``<base>_<n>L.jpg`` (laser).
 
     ``outdir`` is the session directory (already created — see
@@ -85,18 +89,21 @@ def save(frames, outdir, base=None):
     the *n*-th trigger produces ``<base>_<n>.jpg`` and, if it carries a laser
     frame, ``<base>_<n>L.jpg``. The number continues from whatever is already
     in the session directory, so successive scans increment instead of
-    overwriting (see :func:`_next_number`).
+    overwriting (see :func:`_next_number`). ``width`` is the number of digits
+    the scan number is zero-padded to (1 -> ``scan_1``, 3 -> ``scan_001``).
 
     Returns the list of paths written (in frame order).
     """
     os.makedirs(outdir, exist_ok=True)
     base = base or DEFAULT_BASE
+    width = max(1, int(width))
     paths = []
     n = _next_number(outdir, base) - 1
     i = 0
     total = len(frames)
     while i < total:
         n += 1
+        num = "%0*d" % (width, n)
         if (i + 1 < total
                 and is_main_frame(frames[i]) != is_main_frame(frames[i + 1])):
             # A main + laser pair (one large, one small — order independent).
@@ -104,14 +111,14 @@ def save(frames, outdir, base=None):
                 main_f, laser_f = frames[i], frames[i + 1]
             else:
                 main_f, laser_f = frames[i + 1], frames[i]
-            main = os.path.join(outdir, "%s_%d.jpg" % (base, n))
-            laser = os.path.join(outdir, "%s_%dL.jpg" % (base, n))
+            main = os.path.join(outdir, "%s_%s.jpg" % (base, num))
+            laser = os.path.join(outdir, "%s_%sL.jpg" % (base, num))
             _write(main_f, main)
             _write(laser_f, laser)
             paths.extend((main, laser))
             i += 2
         else:
-            path = os.path.join(outdir, "%s_%d.jpg" % (base, n))
+            path = os.path.join(outdir, "%s_%s.jpg" % (base, num))
             _write(frames[i], path)
             paths.append(path)
             i += 1

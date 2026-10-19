@@ -29,10 +29,11 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QComboBox,
     QVBoxLayout,
 )
 
-from czur.output import DEFAULT_BASE
+from czur.output import DEFAULT_BASE, DEFAULT_WIDTH
 
 # Default scan directory: the repo's scans/ folder (stable regardless of the
 # current working directory).
@@ -54,11 +55,13 @@ class Settings:
         # takes precedence over the persisted value.
         self.outdir = outdir or self._s.value("outdir", DEFAULT_OUTDIR)
         self.base = self._s.value("base", DEFAULT_BASE)
+        self.width = self._s.value("width", DEFAULT_WIDTH)
 
     def save(self):
         """Persist the current values."""
         self._s.setValue("outdir", self.outdir)
         self._s.setValue("base", self.base)
+        self._s.setValue("width", self.width)
 
 
 class SettingsDialog(QDialog):
@@ -85,6 +88,13 @@ class SettingsDialog(QDialog):
         )
         self.lbl_session.setWordWrap(True)
 
+        # -- number of digits -------------------------------------------------
+        self.cmb_width = QComboBox()
+        self.cmb_width.addItems([str(i) for i in range(1, 10)])   # 1..9
+        self.cmb_width.setCurrentText(str(max(1, min(9, settings.width))))
+        self.lbl_digits = QLabel("Digits to use for the scan number (0-padded).")
+        self.lbl_digits.setWordWrap(True)
+
         # -- layout -----------------------------------------------------------
         dir_row = QHBoxLayout()
         dir_row.addWidget(self.edt_outdir)
@@ -95,6 +105,8 @@ class SettingsDialog(QDialog):
         form.addRow("Base filename:", self.edt_base)
         form.addRow("", self.lbl_example)
         form.addRow("", self.lbl_session)
+        form.addRow("Number of digits:", self.cmb_width)
+        form.addRow("", self.lbl_digits)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._accept)
@@ -117,7 +129,9 @@ class SettingsDialog(QDialog):
         if not base:
             base = DEFAULT_BASE
         outdir = self.edt_outdir.text().strip() or DEFAULT_OUTDIR
+        width = max(1, min(9, int(self.cmb_width.currentText())))
         self._settings.outdir = outdir
         self._settings.base = base
+        self._settings.width = width
         self._settings.save()
         self.accept()
