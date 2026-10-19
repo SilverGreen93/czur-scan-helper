@@ -236,6 +236,11 @@ class Scanner:
                 self.stop_stream()
             except Exception as e:
                 self._log("warning: stop_stream failed: %s" % e)
+        self._release_and_close()
+
+    def _release_and_close(self):
+        """Release the claimed interfaces and drop the handle. Idempotent."""
+        if self.h is not None:
             for iface in (IFACE_VS, IFACE_VC):
                 try:
                     self.h.releaseInterface(iface)
@@ -279,6 +284,11 @@ class Scanner:
     # -- streaming ----------------------------------------------------------
 
     def start_stream(self, settle=1.0):
+        # After a stop the device handle is released (see stop_stream).
+        # Re-open it before negotiating — closing + re-opening the handle is
+        # what resets the video endpoint on Windows.
+        if self.h is None:
+            self.open()
         if self.streaming:
             return
         self.h.controlWrite(RT_SET, SET_CUR, CS_VS_PROBE << 8, 0x0001, PROBE, timeout=2000)
@@ -314,7 +324,19 @@ class Scanner:
                   % (self.stats["packets"], self.stats["bytes"] / 1e6, settle))
 
     def stop_stream(self):
-        """Tear down cleanly: stop resubmitting, cancel, drain, then alt 0."""
+        """Tear down the stream and fully release the device handle.
+
+        On Windows the video endpoint is only reliably reset when the device
+        handle is closed and re-opened (a process restart does exactly this),
+        not by tearing down the isochronous pipe in place. So we:
+          1. stop resubmitting, cancel, and drain the in-flight transfers
+             (never calling ``transfer.close()`` on a still-submitted transfer —
+             pyusb1 does that in an uninterruptible ``handleEvents()`` loop),
+          2. reset alt 0, then
+          3. release the interfaces and close the handle.
+        The device is re-opened lazily on the next :meth:`start_stream` /
+        :meth:`set_clock`. This makes Stop -> Start work without a restart.
+        """
         if not self.streaming:
             return
         self._running = False                      # <-- stops the resubmit race
@@ -335,7 +357,7 @@ class Scanner:
             except usb1.USBError:
                 break
 
-        self._pool = []
+        # Reset the endpoint, then drop the pool.
         try:
             self.h.setInterfaceAltSetting(IFACE_VS, 0)
         except usb1.USBError as e:
@@ -345,6 +367,11 @@ class Scanner:
                 pass
             else:
                 self._log("warning: could not restore alt 0: %s" % e)
+        self._pool = []
+
+        # Fully release the device handle (the restart-recovery path). The
+        # handle is re-opened on the next start_stream / set_clock.
+        self._release_and_close()
         self.streaming = False
 
     def _on_transfer(self, transfer):
