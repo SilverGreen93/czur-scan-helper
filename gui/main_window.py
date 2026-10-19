@@ -43,7 +43,8 @@ from czur.output import save
 from czur.worker import ERROR, PREVIEWING, SCANNING, STOPPED, ScannerWorker
 from .preview import PreviewPane
 
-THUMB_SIZE = 96     # px, thumbnail list icons
+THUMB_W = 192     # px, thumbnail width (4:3 landscape, matching the stills)
+THUMB_H = 144     # px, thumbnail height (192 x 144 = 4:3)
 
 # Default output folder: the repo's scans/ directory (stable regardless of
 # the current working directory).
@@ -89,12 +90,17 @@ class MainWindow(QMainWindow):
 
         self.thumbs = QListWidget()
         self.thumbs.setViewMode(QListWidget.IconMode)
-        self.thumbs.setIconSize(QSize(THUMB_SIZE, THUMB_SIZE))
-        self.thumbs.setResizeMode(QListWidget.Adjust)
+        self.thumbs.setIconSize(QSize(THUMB_W, THUMB_H))
         self.thumbs.setSpacing(8)
-        self.thumbs.setUniformItemSizes(True)
         self.thumbs.setToolTip("Double-click: open in image viewer")
         self.thumbs.setContextMenuPolicy(Qt.CustomContextMenu)
+        # Fixed row height so each icon keeps its 4:3 aspect ratio (Adjust +
+        # uniform sizing squashes them) and the filename wraps to a second
+        # line instead of making the panel scroll horizontally.
+        self.thumbs.setStyleSheet(
+            "QListWidget { font-size: 12px; } "
+            "QListWidget::item { height: %dpx; }" % (THUMB_H + 40)
+        )
         self.thumbs.itemDoubleClicked.connect(self._on_thumb_activated)
         self.thumbs.customContextMenuRequested.connect(self._on_thumb_menu)
 
@@ -115,7 +121,7 @@ class MainWindow(QMainWindow):
         side = QVBoxLayout(side_widget)
         side.addWidget(QLabel("Session stills"))
         side.addWidget(self.thumbs, stretch=1)
-        side_widget.setFixedWidth(THUMB_SIZE + 72)
+        side_widget.setFixedWidth(THUMB_W + 40)
         center.addWidget(side_widget)
 
         central = QWidget()
@@ -215,8 +221,8 @@ class MainWindow(QMainWindow):
         menu.exec(self.thumbs.mapToGlobal(pos))
 
     def _add_thumbnail(self, frame, path: str):
-        item = QListWidgetItem(os.path.basename(path))
-        image = _decode_jpeg(frame.data, QSize(THUMB_SIZE, THUMB_SIZE))
+        item = QListWidgetItem(_wrap(os.path.basename(path)))
+        image = _decode_jpeg(frame.data, QSize(THUMB_W, THUMB_H))
         if not image.isNull():
             item.setIcon(QIcon(QPixmap.fromImage(image)))
         item.setData(Qt.UserRole, path)
@@ -300,6 +306,19 @@ class MainWindow(QMainWindow):
         self._closing = True
         self.worker.stop()          # closes the device on the worker thread
         event.accept()
+
+
+def _wrap(text: str, width: int = 30) -> str:
+    """Wrap a filename for the thumbnail label.
+
+    The list panel is narrow (~168 px), so a long name like
+    ``scan_20261019_123456_1_4320x3240.jpg`` would overflow and force a
+    horizontal scrollbar. Break it into up to two lines (at ``width`` chars)
+    so it fits.
+    """
+    if len(text) <= width:
+        return text
+    return text[:width] + "\n" + text[width:]
 
 
 def _decode_jpeg(data: bytes, target: QSize) -> QImage:
