@@ -9,25 +9,33 @@ background. The algorithm finds that page rectangle and returns a perspective
 transform that maps it to a clean axis-aligned image with the desk margin
 discarded.
 
-Detection (:func:`detect_page_quad`):
-    1. Blur to suppress sensor noise and fine background texture (wood grain,
-       paper tooth) that would otherwise leak into the threshold.
-    2. Otsu's method on the blurred grayscale image. This *adapts* the
-       threshold to each image, so it separates a bright page from a dark desk
-       regardless of the absolute desk brightness (dark desk, tan desk, or a
-       low-contrast light-wood desk).
-    3. Keep the largest connected component — that is the page.
-    4. Approximate its boundary to a quadrilateral and order the corners
-       (top-left, top-right, bottom-right, bottom-left).
+Detection (:func:`detect_page_quad`) works on a downscaled copy and finds the
+page *outline* rather than relying on brightness alone, so dark covers on a
+dark desk are found too:
+    1. Median + Gaussian blur to wipe out fine desk texture (leather grain,
+       wood grain, sensor noise) while keeping the long page boundary.
+    2. Canny edges, closed with a small kernel to bridge tiny gaps.
+    3. Start from the edge component with the largest convex hull (the page
+       outline plus everything printed on it), then repeatedly absorb any
+       sizeable edge component that touches or lies near the hull. This rebuilds
+       an outline Canny broke into pieces (low-contrast stretches of the edge)
+       without pulling in desk specks or unrelated objects further away.
+    4. If edges find nothing plausible, fall back to Otsu thresholding (page =
+       the bright class) and its largest connected component.
+
+Quad fitting (:func:`_enclosing_quad`): fit a quadrilateral to the region's
+convex hull, then push every side outward until *all* hull points are inside it
+(plus a small safety margin). Pages that bulge or curve (an open book's spread)
+are therefore never clipped. The crop may keep a sliver of desk instead, which
+is the preferred trade-off: losing page content is worse than extra margin.
 
 Warping (:func:`perspective_warp`): a homography maps the detected quad to a
 rectangular output whose width/height are the quad's side lengths, so the
-result keeps the page's true aspect ratio with no desk margin.
+result keeps the page's true aspect ratio.
 
-The page is *always brighter* than the desk in these scans, so "page = the
-bright Otsu class" is a stable assumption. If no plausible page is found (a
-blank/dark frame, or a page that fills the whole frame), the detector returns
-``None`` and the caller falls back to the un-cropped image.
+If no plausible page is found (a blank/dark frame, or a page that fills the
+whole frame), the detector returns ``None`` and the caller falls back to the
+un-cropped image.
 """
 
 from __future__ import annotations
@@ -49,6 +57,22 @@ MIN_PAGE_FRAC = 0.05
 # and there is no desk margin to remove anyway — leave it un-cropped.
 MAX_PAGE_FRAC = 0.98
 
+# Detection runs on a copy whose long side is this many pixels: fast, and the
+# downscale itself averages away most of the desk texture.
+WORK_SIZE = 1000
+
+# Edge components shorter than this fraction of the frame diagonal are desk
+# texture / specks and are ignored when assembling the page outline.
+MIN_EDGE_FRAC = 0.03
+
+# An edge component is merged into the page when it comes within this fraction
+# of the frame diagonal of the page hull built so far.
+MERGE_DIST_FRAC = 0.02
+
+# Extra outward margin (fraction of the frame diagonal) added to every side of
+# the final quad, so the page edge itself is never shaved off.
+SAFETY_MARGIN_FRAC = 0.003
+
 
 def detect_page_quad(img, min_frac: float = MIN_PAGE_FRAC) -> Optional[np.ndarray]:
     """Return the page's four corners (``(4, 2)`` int32, TL TR BR BL order) or ``None``.
@@ -60,28 +84,121 @@ def detect_page_quad(img, min_frac: float = MIN_PAGE_FRAC) -> Optional[np.ndarra
     if gray is None:
         return None
     h, w = gray.shape[:2]
+    scale = min(1.0, WORK_SIZE / max(h, w))
+    small = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else gray
+    sh, sw = small.shape[:2]
+    frame = float(sh * sw)
+
+    hull = None
+    for finder in (_page_hull_edges, _page_hull_otsu):
+        cand = finder(small)
+        if cand is not None and min_frac * frame <= cv2.contourArea(cand) <= MAX_PAGE_FRAC * frame:
+            hull = cand
+            break
+    if hull is None:
+        return None
+
+    margin = SAFETY_MARGIN_FRAC * float(np.hypot(sh, sw))
+    quad = _enclosing_quad(hull.reshape(-1, 2).astype(np.float64), margin)
+    quad = quad / scale
+    quad[:, 0] = np.clip(quad[:, 0], 0, w - 1)
+    quad[:, 1] = np.clip(quad[:, 1], 0, h - 1)
+    return _order_corners(np.round(quad).astype(np.int32))
+
+
+def _page_hull_edges(gray: np.ndarray) -> Optional[np.ndarray]:
+    """Convex hull of the page outline assembled from Canny edge components."""
+    h, w = gray.shape[:2]
+    diag = float(np.hypot(h, w))
+    blur = cv2.GaussianBlur(cv2.medianBlur(gray, 7), (5, 5), 0)
+    edges = cv2.Canny(blur, 15, 45)
+    edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE,
+                             cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7)))
+    contours, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    contours = [c for c in contours if cv2.arcLength(c, True) >= MIN_EDGE_FRAC * diag]
+    if not contours:
+        return None
+
+    # Seed with the component spanning the largest area (the page outline).
+    seed = max(range(len(contours)), key=lambda i: cv2.contourArea(cv2.convexHull(contours[i])))
+    pts = contours[seed].reshape(-1, 2)
+    pending = [c.reshape(-1, 2) for i, c in enumerate(contours) if i != seed]
+    near = MERGE_DIST_FRAC * diag
+    merged = True
+    while merged and pending:
+        merged = False
+        hull = cv2.convexHull(pts)
+        rest = []
+        for p in pending:
+            sample = p[::max(1, len(p) // 50)]
+            closest = max(cv2.pointPolygonTest(hull, (float(x), float(y)), True) for x, y in sample)
+            if closest >= -near:
+                pts = np.vstack([pts, p])
+                merged = True
+            else:
+                rest.append(p)
+        pending = rest
+    return cv2.convexHull(pts)
+
+
+def _page_hull_otsu(gray: np.ndarray) -> Optional[np.ndarray]:
+    """Convex hull of the largest bright (Otsu) blob — the fallback detector."""
     blur = cv2.GaussianBlur(gray, (9, 9), 0)
     _, mask = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    # The page is the *brighter* class (a white page on a darker desk), which is
-    # exactly the bright (255) class Otsu produces. On a very light desk the page
-    # is still the larger bright blob, so no polarity flip is needed.
-
-    # Clean the boundary: close small gaps in the page, open speckle in the desk.
     k = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k, iterations=3)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k, iterations=2)
-
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if not contours:
         return None
-    contour = max(contours, key=cv2.contourArea)
-    area = cv2.contourArea(contour)
-    if area < min_frac * w * h or area > MAX_PAGE_FRAC * w * h:
-        return None
+    return cv2.convexHull(max(contours, key=cv2.contourArea))
 
-    peri = cv2.arcLength(contour, True)
-    approx = cv2.approxPolyDP(contour, 0.02 * peri, True).reshape(-1, 2).astype(np.int32)
-    return _order_corners(approx)
+
+def _enclosing_quad(hull: np.ndarray, margin: float = 0.0) -> np.ndarray:
+    """Return a quad (float ``(4, 2)``) that contains every point of the convex *hull*.
+
+    A first quad is fitted to the hull's shape (polygon simplification, or the
+    minimum-area rectangle if that does not yield four corners). Each side is
+    then shifted outward, parallel to itself, to the farthest hull point beyond
+    it plus *margin*, and the corners are recomputed from the shifted sides.
+    """
+    quad = None
+    peri = cv2.arcLength(hull.astype(np.float32), True)
+    for eps in (0.02, 0.03, 0.05, 0.08, 0.12):
+        approx = cv2.approxPolyDP(hull.astype(np.float32), eps * peri, True).reshape(-1, 2)
+        if len(approx) == 4:
+            quad = approx.astype(np.float64)
+            break
+        if len(approx) < 4:
+            break
+    if quad is None:
+        quad = cv2.boxPoints(cv2.minAreaRect(hull.astype(np.float32))).astype(np.float64)
+
+    # Make the winding consistent so "outward" is well defined.
+    center = quad.mean(axis=0)
+    order = np.argsort(np.arctan2(quad[:, 1] - center[1], quad[:, 0] - center[0]))
+    quad = quad[order]
+
+    lines = []  # each as (n, c) with n.x = c, n pointing outward
+    for i in range(4):
+        a, b = quad[i], quad[(i + 1) % 4]
+        d = b - a
+        n = np.array([d[1], -d[0]])
+        n /= max(np.linalg.norm(n), 1e-9)
+        if np.dot(n, center - a) > 0:
+            n = -n
+        c = max(float(np.dot(n, a)), float(np.max(hull @ n))) + margin
+        lines.append((n, c))
+
+    corners = []
+    for i in range(4):
+        (n1, c1), (n2, c2) = lines[i - 1], lines[i]
+        m = np.array([n1, n2])
+        if abs(np.linalg.det(m)) < 1e-9:
+            corners.append(quad[i])
+        else:
+            corners.append(np.linalg.solve(m, np.array([c1, c2])))
+    return np.array(corners)
 
 
 def _order_corners(pts: np.ndarray) -> np.ndarray:
