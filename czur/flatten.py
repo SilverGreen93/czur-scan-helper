@@ -89,6 +89,12 @@ MAX_LINES = 3
 # clear of the step the laser makes where the page lifts off the desk.
 PAGE_EDGE_INSET = 0.012
 
+# Smoothing of the correction (Gaussian sigma), as fractions of the image width
+# along each laser line and of the image height across the lines. Large enough
+# to remove trace noise; small enough to keep the curve of a book spine.
+SMOOTH_X = 0.012
+SMOOTH_Y = 0.04
+
 
 def flatten(img, min_lines: int = 2, aggression: float = DEFAULT_AGGRESSION) -> Image.Image:
     """Straighten the page in *img* using its red laser lines.
@@ -342,11 +348,20 @@ def _displacement_field(lines, h, w, quad: Optional[np.ndarray] = None,
 
     At each laser line the displacement is how far the line sits from its ideal
     straight chord across the page (*quad*); between lines it is interpolated
-    linearly in y, and outside the outermost lines it is held constant. Off the
-    page (the desk) the displacement at the page edge is held, so the desk is
-    simply carried along. Computed on a coarse column grid and resized, since
+    in y, and outside the outermost lines it is held constant. Off the page
+    (the desk) the displacement at the page edge is held, so the desk is simply
+    carried along.
+
+    The field is smoothed so the warp bends the page along gentle curves:
+    along each line, a running median removes spikes (where the trace brushed
+    against artwork or text) and a Gaussian removes the remaining pixel jitter;
+    across lines, a Gaussian in y rounds off the corners that plain linear
+    interpolation leaves at each laser row. Without this, measurement noise is
+    copied straight into the warp and shows up as jagged page edges, margins
+    and picture borders. Computed on a coarse column grid and resized, since
     it varies smoothly.
     """
+    full = np.arange(w, dtype=np.float64)
     cols = np.arange(0, w + step, step, dtype=np.float64)
     cols[-1] = w - 1
     inset = PAGE_EDGE_INSET * w
@@ -354,13 +369,13 @@ def _displacement_field(lines, h, w, quad: Optional[np.ndarray] = None,
     disps = []  # per line: displacement at each column
     for L in lines:
         lo, hi = L.page_span(quad, inset)
-        chord = L.chord_at(cols, lo, hi)
         on_page = (L.xs >= lo) & (L.xs <= hi)
         xs = L.xs[on_page]
         # Beyond the page span, hold the edge displacement (np.interp clamps).
-        d = np.interp(cols, xs, L.ys[on_page] - L.chord_at(xs, lo, hi))
-        refs.append(chord)
-        disps.append(d)
+        d = np.interp(full, xs, L.ys[on_page] - L.chord_at(xs, lo, hi))
+        d = _smooth_1d(d, SMOOTH_X * w)
+        refs.append(L.chord_at(cols, lo, hi))
+        disps.append(np.interp(cols, full, d))
     refs = np.array(refs)
     disps = np.array(disps)
 
@@ -369,7 +384,22 @@ def _displacement_field(lines, h, w, quad: Optional[np.ndarray] = None,
     for j in range(len(cols)):
         order = np.argsort(refs[:, j])
         grid[:, j] = np.interp(rows, refs[order, j], disps[order, j])
-    return cv2.resize(grid, (w, h), interpolation=cv2.INTER_LINEAR)
+    sigma_y = SMOOTH_Y * h
+    grid = cv2.GaussianBlur(grid, (1, 2 * int(3 * sigma_y) + 1), sigmaX=0, sigmaY=sigma_y,
+                            borderType=cv2.BORDER_REPLICATE)
+    return cv2.resize(grid, (w, h), interpolation=cv2.INTER_CUBIC)
+
+
+def _smooth_1d(v: np.ndarray, sigma: float) -> np.ndarray:
+    """Spike-free, smooth version of the 1-D profile *v* (running median + Gaussian)."""
+    k = max(3, int(sigma) | 1)
+    if len(v) > k:
+        padded = np.pad(v, k // 2, mode="edge")
+        v = np.median(np.lib.stride_tricks.sliding_window_view(padded, k), axis=1)
+    ksize = 2 * int(3 * sigma) + 1
+    out = cv2.GaussianBlur(v.reshape(1, -1).astype(np.float32), (ksize, 1), sigmaX=sigma,
+                           borderType=cv2.BORDER_REPLICATE)
+    return out.ravel().astype(np.float64)
 
 
 def _warp(arr, scale) -> np.ndarray:
