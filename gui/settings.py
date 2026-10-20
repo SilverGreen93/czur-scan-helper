@@ -34,7 +34,14 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from czur.output import DEFAULT_BASE, DEFAULT_CROP, DEFAULT_FORMAT, DEFAULT_MODE, DEFAULT_WIDTH
+from czur.output import (
+    DEFAULT_BASE,
+    DEFAULT_CROP,
+    DEFAULT_DPI,
+    DEFAULT_FORMAT,
+    DEFAULT_MODE,
+    DEFAULT_WIDTH,
+)
 
 # Default scan directory: the repo's scans/ folder (stable regardless of the
 # current working directory).
@@ -60,6 +67,7 @@ class Settings:
         self.format = self._s.value("format", DEFAULT_FORMAT)
         self.mode = self._s.value("mode", DEFAULT_MODE)
         self.crop = bool(self._s.value("crop", DEFAULT_CROP))
+        self.dpi = self._s.value("dpi", DEFAULT_DPI)
 
     def save(self):
         """Persist the current values."""
@@ -69,6 +77,7 @@ class Settings:
         self._s.setValue("format", self.format)
         self._s.setValue("mode", self.mode)
         self._s.setValue("crop", self.crop)
+        self._s.setValue("dpi", self.dpi)
 
 
 class SettingsDialog(QDialog):
@@ -102,6 +111,14 @@ class SettingsDialog(QDialog):
         self.lbl_digits = QLabel("Digits to use for the scan number (0-padded).")
         self.lbl_digits.setWordWrap(True)
 
+        # -- resolution metadata (main image only) -------------------------------
+        self.edt_dpi = QLineEdit(str(settings.dpi))
+        self.lbl_dpi = QLabel(
+            "Resolution (DPI) written into the main (12 MP) image metadata. "
+            "The laser image is a byproduct and carries no DPI."
+        )
+        self.lbl_dpi.setWordWrap(True)
+
         # -- save file type (main image only; the laser image is always JPG) --
         self.rb_jpg = QRadioButton("JPG")
         self.rb_png = QRadioButton("PNG")
@@ -125,6 +142,8 @@ class SettingsDialog(QDialog):
         form.addRow("", self.lbl_session)
         form.addRow("Number of digits:", self.cmb_width)
         form.addRow("", self.lbl_digits)
+        form.addRow("Resolution (DPI):", self.edt_dpi)
+        form.addRow("", self.lbl_dpi)
         form.addRow("Save file type:", self.rb_jpg)
         form.addRow("", self.rb_png)
         form.addRow("", self.rb_tiff)
@@ -158,9 +177,16 @@ class SettingsDialog(QDialog):
             fmt = "tiff"
         else:
             fmt = "jpg"
+        try:
+            dpi = int(float(self.edt_dpi.text().strip()))
+            if dpi <= 0:
+                dpi = DEFAULT_DPI
+        except ValueError:
+            dpi = DEFAULT_DPI
         self._settings.outdir = outdir
         self._settings.base = base
         self._settings.width = width
         self._settings.format = fmt
+        self._settings.dpi = dpi
         self._settings.save()
         self.accept()

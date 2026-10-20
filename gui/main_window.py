@@ -355,7 +355,8 @@ class MainWindow(QMainWindow):
                 return
         try:
             paths = save(frames, self._session_dir, self.settings.base, self.settings.width,
-                         self.settings.format, self._color_mode, self.settings.crop)
+                         self.settings.format, self._color_mode, self.settings.crop,
+                         self.settings.dpi)
         except OSError as e:
             self._on_error("could not save stills: %s" % e)
             return

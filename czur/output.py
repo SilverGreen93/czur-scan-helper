@@ -29,6 +29,7 @@ DEFAULT_WIDTH = 3         # zero-pad width of the scan number (3 -> scan_001)
 DEFAULT_FORMAT = "jpg"    # format of the main image (laser image is always JPG)
 DEFAULT_MODE = "color"    # color mode of the main image (laser image is always color)
 DEFAULT_CROP = True       # auto-crop the page (detect the sheet, drop the desk margin)
+DEFAULT_DPI = 240         # resolution metadata written into the main image
 
 # A frame with at least this many pixels (W*H) is the "main" image; anything
 # smaller paired with it is the laser image. 4320x3240 (main) = ~14 Mpx,
@@ -90,7 +91,7 @@ def _next_number(outdir, base):
 
 
 def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT,
-         mode=DEFAULT_MODE, crop=DEFAULT_CROP):
+         mode=DEFAULT_MODE, crop=DEFAULT_CROP, dpi=DEFAULT_DPI):
     """Write each frame as ``<base>_<n>.<ext>`` (main) / ``<base>_<n>L.jpg`` (laser).
 
     ``outdir`` is the session directory (already created — see
@@ -105,7 +106,9 @@ def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT,
     to the **main** image (``color`` / ``grayscale`` / ``bw``); the laser image
     is always saved in color. ``crop`` (default :data:`DEFAULT_CROP`) auto-crops
     each frame to the detected page — dropping the desk margin — and is applied
-    to **both** the main and the laser image.
+    to **both** the main and the laser image. ``dpi`` (default
+    :data:`DEFAULT_DPI`) is the resolution metadata written into the **main**
+    image (the laser byproduct carries none).
 
     Returns the list of paths written (in frame order).
     """
@@ -114,6 +117,7 @@ def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT,
     width = max(1, int(width))
     ext = (format or DEFAULT_FORMAT).lower().lstrip(".")
     mode = (mode or DEFAULT_MODE).lower()
+    dpi = _norm_dpi(dpi)
     paths = []
     n = _next_number(outdir, base) - 1
     i = 0
@@ -130,33 +134,47 @@ def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT,
                 main_f, laser_f = frames[i + 1], frames[i]
             main = os.path.join(outdir, "%s_%s.%s" % (base, num, ext))
             laser = os.path.join(outdir, "%s_%sL.jpg" % (base, num))
-            _write(main_f, main, mode, crop)
+            _write(main_f, main, mode, crop, dpi)
             _write(laser_f, laser, "color", crop)
             paths.extend((main, laser))
             i += 2
         else:
             path = os.path.join(outdir, "%s_%s.%s" % (base, num, ext))
-            _write(frames[i], path, mode, crop)
+            _write(frames[i], path, mode, crop, dpi)
             paths.append(path)
             i += 1
     return paths
 
 
-def _write(frame, path, mode=DEFAULT_MODE, crop=DEFAULT_CROP):
+def _norm_dpi(dpi):
+    """Coerce *dpi* to a positive int, or ``None`` when not usable.
+
+    ``None``/blank means "don't write resolution metadata"; a non-positive or
+    non-numeric value falls back to the default.
+    """
+    if dpi in (None, ""):
+        return None
+    try:
+        value = int(float(dpi))
+    except (TypeError, ValueError):
+        return DEFAULT_DPI
+    return value if value > 0 else DEFAULT_DPI
+
+
+def _write(frame, path, mode=DEFAULT_MODE, crop=DEFAULT_CROP, dpi=None):
     """Write *frame* to *path*, converting to the format implied by *path*'s
     extension and applying *mode* (``color`` / ``grayscale`` / ``bw``) to the
-    image. JPEG + color passes the device's bytes through untouched; any
-    grayscale conversion or PNG/TIFF format decodes the JPEG and re-encodes it
-    with Pillow. If *crop* is true, the page is auto-detected and cropped to a
+    image. If *crop* is true, the page is auto-detected and cropped to a
     rectangle (desk margin discarded) before any color conversion; a frame with
-    no detectable page is written as-is (never lost)."""
+    no detectable page is written as-is (never lost). When *dpi* is given, that
+    resolution is written into the image's metadata (JFIF/pHYs)."""
     fmt = os.path.splitext(path)[1].lower().lstrip(".") or "jpg"
     pil_fmt = "JPEG" if fmt in ("jpg", "jpeg") else fmt.upper()
     mode = (mode or DEFAULT_MODE).lower()
 
-    # Fast path: JPEG + color + no crop is a raw byte pass-through (the common
-    # default), so we never touch Pillow or the detector.
-    if not crop and pil_fmt == "JPEG" and mode == DEFAULT_MODE:
+    # Fast path: JPEG + color + no crop + no DPI metadata is a raw byte
+    # pass-through (the common default), so we never touch Pillow or the detector.
+    if (not crop and dpi is None and pil_fmt == "JPEG" and mode == DEFAULT_MODE):
         with open(path, "wb") as fh:
             fh.write(frame.data)
         return
@@ -174,4 +192,10 @@ def _write(frame, path, mode=DEFAULT_MODE, crop=DEFAULT_CROP):
         img = img.convert("L").convert("1")
     if pil_fmt == "JPEG":
         img = img.convert("RGB") if img.mode in ("L", "1", "P") else img
-    img.save(path, format=pil_fmt)
+
+    save_kwargs = {"format": pil_fmt}
+    if pil_fmt == "JPEG":
+        save_kwargs["quality"] = 95
+    if dpi is not None:
+        save_kwargs["dpi"] = (dpi, dpi)
+    img.save(path, **save_kwargs)
