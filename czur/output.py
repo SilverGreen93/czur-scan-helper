@@ -148,6 +148,44 @@ def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT,
     return paths
 
 
+def rotate_image(path, clockwise=True):
+    """Rotate the image at *path* 90 degrees in place.
+
+    *clockwise* selects the direction. The file is rewritten in its own format
+    (JPG / PNG / TIFF) with its DPI metadata preserved, so the on-disk file and
+    any viewer of it see the rotated result.
+    """
+    img = Image.open(path)
+    img.load()
+    # EXIF orientation is baked in so the rotation is what the file actually is.
+    if img.mode not in ("L", "1"):
+        exif = img.getexif()
+        if exif:
+            try:
+                from PIL import ImageOps
+                img = ImageOps.exif_transpose(img)
+            except Exception:
+                pass
+    img = img.transpose(Image.Transpose.ROTATE_270) if clockwise else img.transpose(Image.Transpose.ROTATE_90)
+
+    fmt = os.path.splitext(path)[1].lower().lstrip(".") or "jpg"
+    pil_fmt = "JPEG" if fmt in ("jpg", "jpeg") else fmt.upper()
+    # JPEG has no alpha channel: flatten P/L/1 modes into RGB before saving.
+    if pil_fmt == "JPEG" and img.mode not in ("RGB",):
+        img = img.convert("RGB")
+    save_kwargs = {"format": pil_fmt}
+    if pil_fmt == "JPEG":
+        save_kwargs["quality"] = 95
+    try:
+        dpi = img.info.get("dpi")
+        if dpi:
+            save_kwargs["dpi"] = tuple(int(round(x)) for x in dpi)
+    except (TypeError, ValueError):
+        pass
+    img.save(path, **save_kwargs)
+    return path
+
+
 def _norm_dpi(dpi):
     """Coerce *dpi* to a positive int, or ``None`` when not usable.
 

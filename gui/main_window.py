@@ -43,7 +43,7 @@ from PySide6.QtWidgets import (
 )
 
 from czur.device import PID, VID
-from czur.output import new_session_dir, save
+from czur.output import new_session_dir, rotate_image, save
 from czur.output import DEFAULT_MODE
 from czur.worker import ERROR, PREVIEWING, SCANNING, STOPPED, ScannerWorker
 from .preview import PreviewPane
@@ -284,6 +284,9 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         menu.addAction("Open image", lambda: self._on_thumb_activated(item))
         menu.addSeparator()
+        menu.addAction("Rotate clockwise", lambda: self._rotate_thumbnail(item, True))
+        menu.addAction("Rotate counter-clockwise", lambda: self._rotate_thumbnail(item, False))
+        menu.addSeparator()
         menu.addAction("Delete", lambda: self._delete_thumbnail(item))
         menu.addAction("Open folder", lambda: self._open_path(self.outdir))
         menu.exec(self.thumbs.mapToGlobal(pos))
@@ -312,6 +315,29 @@ class MainWindow(QMainWindow):
                     return
         self.thumbs.takeItem(self.thumbs.row(item))
         self.statusBar().showMessage("Deleted %s" % name, 8000)
+
+    def _rotate_thumbnail(self, item: QListWidgetItem, clockwise: bool):
+        """Rotate a captured still 90 degrees in place (CW or CCW).
+
+        Rewrites the file on disk and refreshes the panel thumbnail so the
+        preview matches the saved image.
+        """
+        path = item.data(Qt.UserRole)
+        if not path:
+            return
+        direction = "clockwise" if clockwise else "counter-clockwise"
+        try:
+            rotate_image(path, clockwise)
+        except Exception as e:
+            self._on_error("could not rotate %s: %s" % (os.path.basename(path), e))
+            return
+        # Rebuild the icon from the (now rotated) file on disk.
+        image = _decode_image(path, QSize(THUMB_W, THUMB_H))
+        if not image.isNull():
+            item.setIcon(QIcon(QPixmap.fromImage(image)))
+        self.statusBar().showMessage(
+            "Rotated %s %s" % (os.path.basename(path), direction), 8000
+        )
 
     def _add_thumbnail(self, frame, path: str):
         item = QListWidgetItem(_wrap(os.path.basename(path)))
