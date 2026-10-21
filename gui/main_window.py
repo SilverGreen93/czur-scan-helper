@@ -110,6 +110,13 @@ class MainWindow(QMainWindow):
         self.chk_crop.setChecked(bool(self.settings.crop))
         self.chk_crop.toggled.connect(self._on_crop_toggled)
 
+        # Split pages: a guide down the centre of the preview; each half of the
+        # scan is then flattened/cropped/saved as its own page.
+        self.chk_split = QCheckBox("Split pages")
+        self.chk_split.setChecked(bool(self.settings.split))
+        self.chk_split.toggled.connect(self._on_split_toggled)
+        self.preview.set_split_line(self.chk_split.isChecked())
+
         self.thumbs = QListWidget()
         self.thumbs.setViewMode(QListWidget.IconMode)
         self.thumbs.setIconSize(QSize(THUMB_W, THUMB_H))
@@ -145,6 +152,7 @@ class MainWindow(QMainWindow):
         mode.addWidget(QLabel("Page"))
         mode.addWidget(self.chk_flatten)
         mode.addWidget(self.chk_crop)
+        mode.addWidget(self.chk_split)
         mode.addSpacing(8)
         mode.addStretch(1)
         mode_widget.setFixedWidth(180)
@@ -258,6 +266,12 @@ class MainWindow(QMainWindow):
     def _on_flatten_toggled(self):
         """Left-panel flatten changed: persist the setting (used on next save)."""
         self.settings.flatten = bool(self.chk_flatten.isChecked())
+        self.settings.save()
+
+    def _on_split_toggled(self):
+        """Left-panel split changed: show/hide the centre guide and persist."""
+        self.settings.split = bool(self.chk_split.isChecked())
+        self.preview.set_split_line(self.settings.split)
         self.settings.save()
 
     def _on_crop_toggled(self):
@@ -394,7 +408,7 @@ class MainWindow(QMainWindow):
         try:
             paths = save(frames, self._session_dir, self.settings.base, self.settings.width,
                          self.settings.format, self._color_mode, self.settings.crop,
-                         self.settings.dpi, self.settings.flatten)
+                         self.settings.dpi, self.settings.flatten, self.settings.split)
         except OSError as e:
             self._on_error("could not save stills: %s" % e)
             return

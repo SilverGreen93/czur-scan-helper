@@ -12,7 +12,7 @@ arrived in between.
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QLabel
 
 REPAINT_INTERVAL_MS = 33    # ~30 fps cap; the device sends ~2.5 fps in practice
@@ -30,6 +30,7 @@ class PreviewPane(QLabel):
             "QLabel { background: #181a1e; color: #969ba5; font-size: 14px; }"
         )
         self._pending = None    # latest Frame, not yet painted
+        self._split_line = False    # draw the page-split guide down the centre
         self._timer = QTimer(self)
         self._timer.setInterval(REPAINT_INTERVAL_MS)
         self._timer.setSingleShot(True)
@@ -43,6 +44,10 @@ class PreviewPane(QLabel):
         remember the latest frame and (re)arm the coalescing timer."""
         self._pending = frame
         self._timer.start()
+
+    def set_split_line(self, on: bool):
+        """Show / hide the vertical guide at the exact centre of the frame."""
+        self._split_line = bool(on)
 
     def clear(self):
         """Drop any pending frame and return to the off placeholder."""
@@ -80,4 +85,13 @@ class PreviewPane(QLabel):
             self._show_placeholder("Preview frame was not a decodable JPEG")
             return
         self.setText("")
-        self.setPixmap(self._fit_pixmap(QPixmap.fromImage(image)))
+        pixmap = self._fit_pixmap(QPixmap.fromImage(image))
+        if self._split_line:
+            painter = QPainter(pixmap)
+            pen = QPen(QColor(255, 64, 64), 2)
+            pen.setStyle(Qt.DashLine)
+            painter.setPen(pen)
+            x = pixmap.width() // 2
+            painter.drawLine(x, 0, x, pixmap.height())
+            painter.end()
+        self.setPixmap(pixmap)

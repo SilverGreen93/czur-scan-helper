@@ -74,6 +74,7 @@ class Settings:
         self.mode = self._s.value("mode", DEFAULT_MODE)
         self.crop = _as_bool(self._s.value("crop", DEFAULT_CROP))
         self.flatten = _as_bool(self._s.value("flatten", DEFAULT_FLATTEN))
+        self.split = _as_bool(self._s.value("split", False))
         self.dpi = self._s.value("dpi", DEFAULT_DPI)
 
     def save(self):
@@ -85,6 +86,7 @@ class Settings:
         self._s.setValue("mode", self.mode)
         self._s.setValue("crop", self.crop)
         self._s.setValue("flatten", self.flatten)
+        self._s.setValue("split", self.split)
         self._s.setValue("dpi", self.dpi)
 
 

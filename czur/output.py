@@ -93,7 +93,8 @@ def _next_number(outdir, base):
 
 
 def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT,
-         mode=DEFAULT_MODE, crop=DEFAULT_CROP, dpi=DEFAULT_DPI, flatten=False):
+         mode=DEFAULT_MODE, crop=DEFAULT_CROP, dpi=DEFAULT_DPI, flatten=False,
+         split=False):
     """Process each capture and write ``<base>_<n>.<ext>`` (the main image only).
 
     ``outdir`` is the session directory (already created — see
@@ -108,13 +109,17 @@ def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT,
     1. If *flatten* is true and a laser image is present, the page curvature is
        measured on the laser image and applied to the 12 MP image (no
        re-detection on the large image). The laser image is then dropped.
-    2. If *crop* is true, the page is auto-detected on the 12 MP image and cropped.
-    3. The color *mode* (``color`` / ``grayscale`` / ``bw``) is applied and the
+    2. If *split* is true, the (flattened) image is cut down its vertical centre
+       into a left and a right page, which are treated as separate scans from
+       here on (each gets its own number: left first).
+    3. If *crop* is true, the page is auto-detected on the 12 MP image (or on
+       each half) and cropped.
+    4. The color *mode* (``color`` / ``grayscale`` / ``bw``) is applied and the
        result is written as *format* (``jpg`` / ``png`` / ``tiff``) with *dpi*
        metadata.
 
     A failing step is skipped (a scan is never lost). Returns the paths written
-    (one per main image, in capture order).
+    (one per page, in capture order; two per main image when *split* is on).
     """
     os.makedirs(outdir, exist_ok=True)
     base = base or DEFAULT_BASE
@@ -141,10 +146,12 @@ def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT,
             i += 1
         if not is_main_frame(main_f):
             continue            # a lone laser image: nothing to save
-        n += 1
-        path = os.path.join(outdir, "%s_%0*d.%s" % (base, width, n, ext))
-        _process(main_f, laser_f, path, mode, crop, dpi, flatten)
-        paths.append(path)
+        pages = []
+        for _ in range(2 if split else 1):
+            n += 1
+            pages.append(os.path.join(outdir, "%s_%0*d.%s" % (base, width, n, ext)))
+        _process(main_f, laser_f, pages, mode, crop, dpi, flatten)
+        paths.extend(pages)
     return paths
 
 
@@ -168,7 +175,8 @@ def rotate_image(path, clockwise=True):
                 pass
     img = img.transpose(Image.Transpose.ROTATE_270) if clockwise else img.transpose(Image.Transpose.ROTATE_90)
 
-    fmt = os.path.splitext(path)[1].lower().lstrip(".") or "jpg"
+    split = len(pages) == 2
+    fmt = os.path.splitext(pages[0])[1].lower().lstrip(".") or "jpg"
     pil_fmt = "JPEG" if fmt in ("jpg", "jpeg") else fmt.upper()
     # JPEG has no alpha channel: flatten P/L/1 modes into RGB before saving.
     if pil_fmt == "JPEG" and img.mode not in ("RGB",):
@@ -201,24 +209,26 @@ def _norm_dpi(dpi):
     return value if value > 0 else DEFAULT_DPI
 
 
-def _process(main_f, laser_f, path, mode=DEFAULT_MODE, crop=DEFAULT_CROP,
+def _process(main_f, laser_f, pages, mode=DEFAULT_MODE, crop=DEFAULT_CROP,
              dpi=None, flatten=False):
-    """Run flatten -> crop -> color conversion on *main_f* and write it to *path*.
+    """Run flatten -> split -> crop -> color conversion on *main_f* and write the
+    result to *pages* (one path, or two — left, right — to split the image).
 
     *laser_f* (may be ``None``) is only used to measure the flatten and is never
     written. Flatten and crop failures are swallowed so the scan is never lost;
     a JPEG with nothing to do is passed through byte for byte.
     """
-    fmt = os.path.splitext(path)[1].lower().lstrip(".") or "jpg"
+    split = len(pages) == 2
+    fmt = os.path.splitext(pages[0])[1].lower().lstrip(".") or "jpg"
     pil_fmt = "JPEG" if fmt in ("jpg", "jpeg") else fmt.upper()
     mode = (mode or DEFAULT_MODE).lower()
 
     # Fast path: JPEG + color + nothing to process + no DPI metadata is a raw
     # byte pass-through, so we never touch Pillow or the detectors.
     do_flatten = bool(flatten and laser_f is not None)
-    if (not crop and not do_flatten and dpi is None and pil_fmt == "JPEG"
+    if (not split and not crop and not do_flatten and dpi is None and pil_fmt == "JPEG"
             and mode == DEFAULT_MODE):
-        with open(path, "wb") as fh:
+        with open(pages[0], "wb") as fh:
             fh.write(main_f.data)
         return
 
@@ -231,6 +241,18 @@ def _process(main_f, laser_f, path, mode=DEFAULT_MODE, crop=DEFAULT_CROP,
                 img = _flatten.apply_scale(img, scale)
         except Exception:
             pass
+    if split:
+        mid = img.width // 2
+        halves = [img.crop((0, 0, mid, img.height)),
+                  img.crop((mid, 0, img.width, img.height))]
+    else:
+        halves = [img]
+    for path, page in zip(pages, halves):
+        _finish_page(page, path, pil_fmt, mode, crop, dpi)
+
+
+def _finish_page(img, path, pil_fmt, mode, crop, dpi):
+    """Crop, color-convert and write one page image."""
     if crop:
         try:
             img = _crop.crop_image(img)
