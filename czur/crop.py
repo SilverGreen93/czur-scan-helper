@@ -74,6 +74,13 @@ MERGE_DIST_FRAC = 0.02
 # the final quad, so the page edge itself is never shaved off.
 SAFETY_MARGIN_FRAC = 0.003
 
+# Full-resolution refinement of the coarse quad (see _refine_quad): the window
+# searched around the quad, the smallest area (vs. the coarse quad) a refined
+# result may have, and the final outward margin in full-resolution pixels.
+REFINE_PAD_FRAC = 0.01
+REFINE_MIN_AREA_RATIO = 0.8
+REFINE_MARGIN_PX = 2.0
+
 
 def detect_page_quad(img, min_frac: float = MIN_PAGE_FRAC) -> Optional[np.ndarray]:
     """Return the page's four corners (``(4, 2)`` int32, TL TR BR BL order) or ``None``.
@@ -102,9 +109,45 @@ def detect_page_quad(img, min_frac: float = MIN_PAGE_FRAC) -> Optional[np.ndarra
     margin = SAFETY_MARGIN_FRAC * float(np.hypot(sh, sw))
     quad = _enclosing_quad(hull.reshape(-1, 2).astype(np.float64), margin)
     quad = quad / scale
+    if scale < 1:
+        quad = _refine_quad(gray, quad)
     quad[:, 0] = np.clip(quad[:, 0], 0, w - 1)
     quad[:, 1] = np.clip(quad[:, 1], 0, h - 1)
     return _order_corners(np.round(quad).astype(np.int32))
+
+
+def _refine_quad(gray: np.ndarray, quad: np.ndarray) -> np.ndarray:
+    """Tighten a coarse full-resolution *quad* using the full-resolution image.
+
+    The coarse quad carries the downscale / blur / edge-closing slop (tens of
+    pixels). Here the page is re-segmented inside a padded window around the
+    quad (Otsu on that window, where page and desk are the two dominant
+    classes), and the quad is refitted with only a ~1 px margin. If the result
+    is not a plausible shrink of the coarse quad (e.g. a dark page on a dark
+    desk, where brightness does not separate them) the coarse quad is kept.
+    """
+    h, w = gray.shape[:2]
+    pad = int(REFINE_PAD_FRAC * np.hypot(h, w))
+    x0, y0 = np.maximum(quad.min(axis=0).astype(int) - pad, 0)
+    x1, y1 = np.minimum(quad.max(axis=0).astype(int) + pad, [w, h])
+    roi = gray[y0:y1, x0:x1]
+    if roi.size == 0:
+        return quad
+    blur = cv2.GaussianBlur(roi, (5, 5), 0)
+    _, mask = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    k = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k, iterations=2)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k, iterations=1)
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return quad
+    hull = cv2.convexHull(max(contours, key=cv2.contourArea))
+    coarse_area = cv2.contourArea((quad - [x0, y0]).astype(np.float32))
+    hull_area = cv2.contourArea(hull)
+    if not (REFINE_MIN_AREA_RATIO * coarse_area <= hull_area <= 1.02 * coarse_area):
+        return quad
+    refined = _enclosing_quad(hull.reshape(-1, 2).astype(np.float64), REFINE_MARGIN_PX)
+    return refined + [x0, y0]
 
 
 def _page_hull_edges(gray: np.ndarray) -> Optional[np.ndarray]:
