@@ -107,15 +107,44 @@ def flatten(img, min_lines: int = 2, aggression: float = DEFAULT_AGGRESSION) -> 
     clamped to ``[0, 2]``.
     """
     src = _to_array(img)
+    scale = flatten_scale(src, min_lines=min_lines, aggression=aggression)
+    if scale is None:
+        return _to_pil(src)
+    return _to_pil(_warp(src, scale))
+
+
+def flatten_scale(laser, min_lines: int = 2,
+                  aggression: float = DEFAULT_AGGRESSION) -> Optional[np.ndarray]:
+    """Per-pixel perspective magnification measured from the laser image *laser*.
+
+    Returns a ``(h, w)`` float32 map (1.0 where the page is flat) at the laser
+    image's resolution, or ``None`` if fewer than *min_lines* laser lines are
+    detected. The map is dimensionless, so :func:`apply_scale` can resample it to
+    a larger image of the same scene (the 12 MP still) without re-detecting.
+    """
+    src = _to_array(laser)
     h, w = src.shape[:2]
     lines = detect_lines(src)
     if len(lines) < min_lines:
-        return _to_pil(src)
-
+        return None
     quad = detect_page_quad(src)
     lift = -_displacement_field(lines, h, w, quad)
     gain = PERSPECTIVE_GAIN / w * max(0.0, min(2.0, float(aggression)))
-    return _to_pil(_warp(src, 1.0 + gain * lift))
+    return (1.0 + gain * lift).astype(np.float32)
+
+
+def apply_scale(img, scale: np.ndarray) -> Image.Image:
+    """Flatten *img* with a *scale* map from :func:`flatten_scale`.
+
+    *img* need not match the map's size (only its aspect ratio): the map is
+    resized to *img* first, so a map measured on the small laser image flattens
+    the full-resolution still.
+    """
+    src = _to_array(img)
+    h, w = src.shape[:2]
+    if scale.shape[:2] != (h, w):
+        scale = cv2.resize(scale, (w, h), interpolation=cv2.INTER_CUBIC)
+    return _to_pil(_warp(src, scale))
 
 
 def flatten_bytes(data: bytes, min_lines: int = 2,

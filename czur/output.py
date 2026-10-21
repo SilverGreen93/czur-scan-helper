@@ -23,11 +23,13 @@ from datetime import datetime
 from PIL import Image
 
 from . import crop as _crop
+from . import flatten as _flatten
 
 DEFAULT_BASE = "scan"     # base filename: <base>_1.jpg, <base>_1L.jpg, ...
 DEFAULT_WIDTH = 3         # zero-pad width of the scan number (3 -> scan_001)
-DEFAULT_FORMAT = "jpg"    # format of the main image (laser image is always JPG)
+DEFAULT_FORMAT = "jpg"    # format of the main image (the laser image is dropped after flattening)
 DEFAULT_MODE = "color"    # color mode of the main image (laser image is always color)
+DEFAULT_FLATTEN = False   # flatten the page using the laser image
 DEFAULT_CROP = True       # auto-crop the page (detect the sheet, drop the desk margin)
 DEFAULT_DPI = 240         # resolution metadata written into the main image
 
@@ -79,9 +81,9 @@ def _next_number(outdir, base):
     highest = 0
     prefix = "%s_" % base
     for name in names:
-        if not name.startswith(prefix) or not name.endswith(".jpg"):
+        stem, ext = os.path.splitext(name[len(prefix):])   # e.g. "1", "2L", "007"
+        if not name.startswith(prefix) or ext.lower() not in (".jpg", ".png", ".tif", ".tiff"):
             continue
-        stem = name[len(prefix):-4]          # e.g. "1", "2L", "007"
         # Read the whole numeric part (ignore a trailing "L"). Zero-padded
         # multi-digit numbers (e.g. "007") must be parsed in full.
         num = stem[:-1] if stem.endswith("L") else stem
@@ -91,26 +93,28 @@ def _next_number(outdir, base):
 
 
 def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT,
-         mode=DEFAULT_MODE, crop=DEFAULT_CROP, dpi=DEFAULT_DPI):
-    """Write each frame as ``<base>_<n>.<ext>`` (main) / ``<base>_<n>L.jpg`` (laser).
+         mode=DEFAULT_MODE, crop=DEFAULT_CROP, dpi=DEFAULT_DPI, flatten=False):
+    """Process each capture and write ``<base>_<n>.<ext>`` (the main image only).
 
     ``outdir`` is the session directory (already created — see
-    :func:`new_session_dir`). ``n`` is the scan number within the session, so
-    the *n*-th trigger produces ``<base>_<n>.<ext>`` and, if it carries a laser
-    frame, ``<base>_<n>L.jpg``. The number continues from whatever is already
-    in the session directory, so successive scans increment instead of
-    overwriting (see :func:`_next_number`). ``width`` is the number of digits
-    the scan number is zero-padded to (3 -> ``scan_001``). ``format`` is the
-    file type of the **main** image (``jpg`` / ``png`` / ``tiff``); the laser
-    image is always saved as JPEG (``L``). ``mode`` is the color mode applied
-    to the **main** image (``color`` / ``grayscale`` / ``bw``); the laser image
-    is always saved in color. ``crop`` (default :data:`DEFAULT_CROP`) auto-crops
-    each frame to the detected page — dropping the desk margin — and is applied
-    to **both** the main and the laser image. ``dpi`` (default
-    :data:`DEFAULT_DPI`) is the resolution metadata written into the **main**
-    image (the laser byproduct carries none).
+    :func:`new_session_dir`). ``n`` is the scan number within the session and
+    continues from whatever is already in the directory, so successive scans
+    increment instead of overwriting (see :func:`_next_number`). ``width`` is the
+    number of digits the scan number is zero-padded to (3 -> ``scan_001``).
 
-    Returns the list of paths written (in frame order).
+    Pipeline per capture (a main 12 MP still, usually paired with a small laser
+    image — the pair is matched by size, order independent):
+
+    1. If *flatten* is true and a laser image is present, the page curvature is
+       measured on the laser image and applied to the 12 MP image (no
+       re-detection on the large image). The laser image is then dropped.
+    2. If *crop* is true, the page is auto-detected on the 12 MP image and cropped.
+    3. The color *mode* (``color`` / ``grayscale`` / ``bw``) is applied and the
+       result is written as *format* (``jpg`` / ``png`` / ``tiff``) with *dpi*
+       metadata.
+
+    A failing step is skipped (a scan is never lost). Returns the paths written
+    (one per main image, in capture order).
     """
     os.makedirs(outdir, exist_ok=True)
     base = base or DEFAULT_BASE
@@ -123,8 +127,7 @@ def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT,
     i = 0
     total = len(frames)
     while i < total:
-        n += 1
-        num = "%0*d" % (width, n)
+        laser_f = None
         if (i + 1 < total
                 and is_main_frame(frames[i]) != is_main_frame(frames[i + 1])):
             # A main + laser pair (one large, one small — order independent).
@@ -132,17 +135,16 @@ def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT,
                 main_f, laser_f = frames[i], frames[i + 1]
             else:
                 main_f, laser_f = frames[i + 1], frames[i]
-            main = os.path.join(outdir, "%s_%s.%s" % (base, num, ext))
-            laser = os.path.join(outdir, "%s_%sL.jpg" % (base, num))
-            _write(main_f, main, mode, crop, dpi)
-            _write(laser_f, laser, "color", crop)
-            paths.extend((main, laser))
             i += 2
         else:
-            path = os.path.join(outdir, "%s_%s.%s" % (base, num, ext))
-            _write(frames[i], path, mode, crop, dpi)
-            paths.append(path)
+            main_f = frames[i]
             i += 1
+        if not is_main_frame(main_f):
+            continue            # a lone laser image: nothing to save
+        n += 1
+        path = os.path.join(outdir, "%s_%0*d.%s" % (base, width, n, ext))
+        _process(main_f, laser_f, path, mode, crop, dpi, flatten)
+        paths.append(path)
     return paths
 
 
@@ -161,31 +163,41 @@ def _norm_dpi(dpi):
     return value if value > 0 else DEFAULT_DPI
 
 
-def _write(frame, path, mode=DEFAULT_MODE, crop=DEFAULT_CROP, dpi=None):
-    """Write *frame* to *path*, converting to the format implied by *path*'s
-    extension and applying *mode* (``color`` / ``grayscale`` / ``bw``) to the
-    image. If *crop* is true, the page is auto-detected and cropped to a
-    rectangle (desk margin discarded) before any color conversion; a frame with
-    no detectable page is written as-is (never lost). When *dpi* is given, that
-    resolution is written into the image's metadata (JFIF/pHYs)."""
+def _process(main_f, laser_f, path, mode=DEFAULT_MODE, crop=DEFAULT_CROP,
+             dpi=None, flatten=False):
+    """Run flatten -> crop -> color conversion on *main_f* and write it to *path*.
+
+    *laser_f* (may be ``None``) is only used to measure the flatten and is never
+    written. Flatten and crop failures are swallowed so the scan is never lost;
+    a JPEG with nothing to do is passed through byte for byte.
+    """
     fmt = os.path.splitext(path)[1].lower().lstrip(".") or "jpg"
     pil_fmt = "JPEG" if fmt in ("jpg", "jpeg") else fmt.upper()
     mode = (mode or DEFAULT_MODE).lower()
 
-    # Fast path: JPEG + color + no crop + no DPI metadata is a raw byte
-    # pass-through (the common default), so we never touch Pillow or the detector.
-    if (not crop and dpi is None and pil_fmt == "JPEG" and mode == DEFAULT_MODE):
+    # Fast path: JPEG + color + nothing to process + no DPI metadata is a raw
+    # byte pass-through, so we never touch Pillow or the detectors.
+    do_flatten = bool(flatten and laser_f is not None)
+    if (not crop and not do_flatten and dpi is None and pil_fmt == "JPEG"
+            and mode == DEFAULT_MODE):
         with open(path, "wb") as fh:
-            fh.write(frame.data)
+            fh.write(main_f.data)
         return
 
-    img = Image.open(io.BytesIO(frame.data))
+    img = Image.open(io.BytesIO(main_f.data))
+    img.load()
+    if do_flatten:
+        try:
+            scale = _flatten.flatten_scale(Image.open(io.BytesIO(laser_f.data)))
+            if scale is not None:
+                img = _flatten.apply_scale(img, scale)
+        except Exception:
+            pass
     if crop:
         try:
             img = _crop.crop_image(img)
         except Exception:
-            # A crop failure (odd frame, detector hiccup) must never drop a scan.
-            img = Image.open(io.BytesIO(frame.data))
+            pass
     if mode == "grayscale":
         img = img.convert("L")
     elif mode == "bw":

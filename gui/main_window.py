@@ -43,7 +43,7 @@ from PySide6.QtWidgets import (
 )
 
 from czur.device import PID, VID
-from czur.output import is_main_frame, new_session_dir, save
+from czur.output import new_session_dir, save
 from czur.output import DEFAULT_MODE
 from czur.worker import ERROR, PREVIEWING, SCANNING, STOPPED, ScannerWorker
 from .preview import PreviewPane
@@ -98,8 +98,14 @@ class MainWindow(QMainWindow):
         for rb in (self.rb_color, self.rb_gray, self.rb_bw):
             rb.toggled.connect(self._on_mode_toggled)
 
-        # Auto-crop: detect the page and drop the desk margin (applies to both
-        # the main 12 MP image and the laser image).
+        # Flatten: straighten the page using the laser lines (measured on the
+        # laser image, applied to the 12 MP image).
+        self.chk_flatten = QCheckBox("Flatten")
+        self.chk_flatten.setChecked(bool(self.settings.flatten))
+        self.chk_flatten.toggled.connect(self._on_flatten_toggled)
+
+        # Auto-crop: detect the page and drop the desk margin (applies to the
+        # 12 MP image, after flattening).
         self.chk_crop = QCheckBox("Auto-crop")
         self.chk_crop.setChecked(bool(self.settings.crop))
         self.chk_crop.toggled.connect(self._on_crop_toggled)
@@ -137,6 +143,7 @@ class MainWindow(QMainWindow):
         mode.addWidget(self.rb_bw)
         mode.addSpacing(8)
         mode.addWidget(QLabel("Page"))
+        mode.addWidget(self.chk_flatten)
         mode.addWidget(self.chk_crop)
         mode.addSpacing(8)
         mode.addStretch(1)
@@ -248,6 +255,11 @@ class MainWindow(QMainWindow):
         self.settings.mode = self._color_mode
         self.settings.save()
 
+    def _on_flatten_toggled(self):
+        """Left-panel flatten changed: persist the setting (used on next save)."""
+        self.settings.flatten = bool(self.chk_flatten.isChecked())
+        self.settings.save()
+
     def _on_crop_toggled(self):
         """Left-panel auto-crop changed: persist the setting (used on next save)."""
         self.settings.crop = bool(self.chk_crop.isChecked())
@@ -356,15 +368,13 @@ class MainWindow(QMainWindow):
         try:
             paths = save(frames, self._session_dir, self.settings.base, self.settings.width,
                          self.settings.format, self._color_mode, self.settings.crop,
-                         self.settings.dpi)
+                         self.settings.dpi, self.settings.flatten)
         except OSError as e:
             self._on_error("could not save stills: %s" % e)
             return
-        # Only the full 12 MP image gets a thumbnail — the laser image (saved as
-        # ``<n>L.jpg``) is a byproduct and is intentionally kept out of the panel.
-        for frame, path in zip(frames, paths):
-            if is_main_frame(frame):
-                self._add_thumbnail(frame, path)
+        # save() writes only the processed 12 MP image (the laser image is dropped).
+        for path in paths:
+            self._add_thumbnail(None, path)
         self.statusBar().showMessage(
             "Saved %d still(s) to %s" % (len(paths), os.path.basename(self._session_dir)), 10000
         )

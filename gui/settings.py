@@ -38,6 +38,7 @@ from czur.output import (
     DEFAULT_BASE,
     DEFAULT_CROP,
     DEFAULT_DPI,
+    DEFAULT_FLATTEN,
     DEFAULT_FORMAT,
     DEFAULT_MODE,
     DEFAULT_WIDTH,
@@ -47,6 +48,11 @@ from czur.output import (
 # current working directory).
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_OUTDIR = os.path.join(_REPO_ROOT, "scans")
+
+
+def _as_bool(v) -> bool:
+    """QSettings may hand booleans back as the strings "true"/"false"."""
+    return v if isinstance(v, bool) else str(v).lower() in ("true", "1")
 
 
 class Settings:
@@ -66,7 +72,8 @@ class Settings:
         self.width = self._s.value("width", DEFAULT_WIDTH)
         self.format = self._s.value("format", DEFAULT_FORMAT)
         self.mode = self._s.value("mode", DEFAULT_MODE)
-        self.crop = bool(self._s.value("crop", DEFAULT_CROP))
+        self.crop = _as_bool(self._s.value("crop", DEFAULT_CROP))
+        self.flatten = _as_bool(self._s.value("flatten", DEFAULT_FLATTEN))
         self.dpi = self._s.value("dpi", DEFAULT_DPI)
 
     def save(self):
@@ -77,6 +84,7 @@ class Settings:
         self._s.setValue("format", self.format)
         self._s.setValue("mode", self.mode)
         self._s.setValue("crop", self.crop)
+        self._s.setValue("flatten", self.flatten)
         self._s.setValue("dpi", self.dpi)
 
 
@@ -126,7 +134,7 @@ class SettingsDialog(QDialog):
         for rb, fmt in ((self.rb_jpg, "jpg"), (self.rb_png, "png"), (self.rb_tiff, "tiff")):
             rb.setChecked((settings.format or DEFAULT_FORMAT) == fmt)
         self.lbl_format = QLabel(
-            "File type of the main (12 MP) image. The laser image is always saved as JPG."
+            "File type of the main (12 MP) image. The laser image is dropped after processing."
         )
         self.lbl_format.setWordWrap(True)
 
