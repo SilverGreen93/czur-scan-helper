@@ -175,8 +175,7 @@ def rotate_image(path, clockwise=True):
                 pass
     img = img.transpose(Image.Transpose.ROTATE_270) if clockwise else img.transpose(Image.Transpose.ROTATE_90)
 
-    split = len(pages) == 2
-    fmt = os.path.splitext(pages[0])[1].lower().lstrip(".") or "jpg"
+    fmt = os.path.splitext(path)[1].lower().lstrip(".") or "jpg"
     pil_fmt = "JPEG" if fmt in ("jpg", "jpeg") else fmt.upper()
     # JPEG has no alpha channel: flatten P/L/1 modes into RGB before saving.
     if pil_fmt == "JPEG" and img.mode not in ("RGB",):

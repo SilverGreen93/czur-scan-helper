@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QRadioButton,
+    QStyledItemDelegate,
     QVBoxLayout,
     QWidget,
 )
@@ -49,8 +50,8 @@ from czur.worker import ERROR, PREVIEWING, SCANNING, STOPPED, ScannerWorker
 from .preview import PreviewPane
 from .settings import Settings, SettingsDialog
 
-THUMB_W = 192     # px, thumbnail width (4:3 landscape, matching the stills)
-THUMB_H = 144     # px, thumbnail height (192 x 144 = 4:3)
+THUMB_W = 140     # px, thumbnail box width (panel = 140+48 = 188; minus the
+THUMB_H = 105     # frame and vertical scrollbar the icon fits — no scrollbar)
 
 # Default output folder: the repo's scans/ directory (stable regardless of
 # the current working directory).
@@ -117,19 +118,18 @@ class MainWindow(QMainWindow):
         self.chk_split.toggled.connect(self._on_split_toggled)
         self.preview.set_split_line(self.chk_split.isChecked())
 
+        # Thumbnail panel: one still per row, each thumbnail centered in the
+        # panel width, scaled proportionally (never stretched). We use ListMode
+        # with a custom delegate (see _ThumbnailDelegate) rather than IconMode —
+        # IconMode's flow layout mis-positions icons when the item width is
+        # stylesheet-forced, pushing the thumbnail outside the visible band.
         self.thumbs = QListWidget()
-        self.thumbs.setViewMode(QListWidget.IconMode)
-        self.thumbs.setIconSize(QSize(THUMB_W, THUMB_H))
-        self.thumbs.setSpacing(8)
+        self.thumbs.setViewMode(QListWidget.ListMode)
         self.thumbs.setToolTip("Double-click: open in image viewer")
         self.thumbs.setContextMenuPolicy(Qt.CustomContextMenu)
-        # Fixed row height so each icon keeps its 4:3 aspect ratio (Adjust +
-        # uniform sizing squashes them) and the filename wraps to a second
-        # line instead of making the panel scroll horizontally.
-        self.thumbs.setStyleSheet(
-            "QListWidget { font-size: 12px; } "
-            "QListWidget::item { height: %dpx; }" % (THUMB_H + 40)
-        )
+        self.thumbs.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.thumbs.setStyleSheet("QListWidget { font-size: 12px; }")
+        self.thumbs.setItemDelegate(_ThumbnailDelegate(self.thumbs))
         self.thumbs.itemDoubleClicked.connect(self._on_thumb_activated)
         self.thumbs.customContextMenuRequested.connect(self._on_thumb_menu)
 
@@ -345,24 +345,23 @@ class MainWindow(QMainWindow):
         except Exception as e:
             self._on_error("could not rotate %s: %s" % (os.path.basename(path), e))
             return
-        # Rebuild the icon from the (now rotated) file on disk.
-        image = _decode_image(path, QSize(THUMB_W, THUMB_H))
-        if not image.isNull():
-            item.setIcon(QIcon(QPixmap.fromImage(image)))
+        # The delegate redraws the icon from the (now rotated) file on disk.
+        self.thumbs.viewport().update(self.thumbs.visualRect(
+            self.thumbs.model().index(self.thumbs.row(item), 0)
+        ))
         self.statusBar().showMessage(
             "Rotated %s %s" % (os.path.basename(path), direction), 8000
         )
 
     def _add_thumbnail(self, frame, path: str):
-        item = QListWidgetItem(_wrap(os.path.basename(path)))
-        # Decode the *saved* file (not the raw frame) so the thumbnail matches
-        # the processed image on disk (e.g. grayscale / black & white).
-        image = _decode_image(path, QSize(THUMB_W, THUMB_H))
-        if not image.isNull():
-            item.setIcon(QIcon(QPixmap.fromImage(image)))
+        item = QListWidgetItem(os.path.basename(path))
+        # The delegate reads the path from Qt.UserRole and draws the thumbnail
+        # itself (proportionally scaled, centered), so no explicit QIcon needed.
         item.setData(Qt.UserRole, path)
         item.setToolTip(path)
         self.thumbs.addItem(item)
+        # Ensure the freshly added item is visible.
+        self.thumbs.scrollToBottom()
 
     # -- worker signal handlers (GUI thread) ------------------------------------
 
@@ -471,17 +470,27 @@ def _paired_laser_path(path: str) -> str:
     return os.path.join(directory, "%sL.jpg" % stem)
 
 
-def _wrap(text: str, width: int = 30) -> str:
-    """Wrap a filename for the thumbnail label.
+def _wrap(text: str, fm, width: int, max_lines: int = 2) -> list:
+    """Break *text* into at most *max_lines* lines no wider than *width* px.
 
-    The list panel is narrow (~168 px), so a long name like
-    ``scan_20261019_123456_1_4320x3240.jpg`` would overflow and force a
-    horizontal scrollbar. Break it into up to two lines (at ``width`` chars)
-    so it fits.
+    A filename has no spaces, so it is split at the character where a line would
+    overflow; whatever still does not fit on the last line is elided with "…".
     """
-    if len(text) <= width:
-        return text
-    return text[:width] + "\n" + text[width:]
+    lines = []
+    rest = text
+    while rest and len(lines) < max_lines:
+        if fm.horizontalAdvance(rest) <= width:
+            lines.append(rest)
+            rest = ""
+            break
+        n = len(rest)
+        while n > 1 and fm.horizontalAdvance(rest[:n]) > width:
+            n -= 1
+        lines.append(rest[:n])
+        rest = rest[n:]
+    if rest:
+        lines[-1] = fm.elidedText(lines[-1] + rest, Qt.ElideMiddle, width)
+    return lines or [""]
 
 
 def _decode_image(path: str, target: QSize) -> QImage:
@@ -496,6 +505,87 @@ def _decode_image(path: str, target: QSize) -> QImage:
     if not image.isNull():
         return image
     return QImage(path).scaled(target, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+
+
+def _fit_icon(path: str, box: QSize) -> QPixmap | None:
+    """Decode *path* scaled proportionally to fit *box* (never stretched).
+
+    A landscape 4:3 image fills the box width, a portrait one its height. The
+    decode is downscaled by the reader, so the full-resolution image is never
+    held in memory. Returns ``None`` if the image can't be decoded.
+    """
+    reader = QImageReader(path)
+    reader.setAutoTransform(True)
+    size = reader.size()
+    if size.isValid():
+        reader.setScaledSize(size.scaled(box, Qt.KeepAspectRatio))
+    image = reader.read()
+    if image.isNull():
+        return None
+    return QPixmap.fromImage(image.scaled(box, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+
+
+class _ThumbnailDelegate(QStyledItemDelegate):
+    """Draw each still as a row: thumbnail centered on top, filename below.
+
+    The row height follows the thumbnail (portrait pages are taller than
+    landscape ones) and the filename is placed *below* the thumbnail's bottom
+    edge, so the two never overlap. Everything is sized to fit within
+    ``THUMB_W`` px, so the list never needs a horizontal scrollbar.
+    """
+
+    PAD = 6          # px of vertical padding around the content
+    _cache: dict = {}    # (path, mtime) -> QPixmap | None
+
+    def _pixmap(self, path):
+        if not path:
+            return None
+        try:
+            key = (path, os.path.getmtime(path))
+        except OSError:
+            return None
+        if key not in self._cache:
+            self._cache[key] = _fit_icon(path, QSize(THUMB_W, THUMB_W))
+        return self._cache[key]
+
+    def _layout(self, option, index):
+        """Return ``(pixmap, text_lines, line_height)`` for *index*."""
+        fm = option.fontMetrics
+        lines = _wrap(str(index.data(Qt.DisplayRole) or ""), fm, THUMB_W)
+        return self._pixmap(index.data(Qt.UserRole)), lines, fm.lineSpacing()
+
+    def sizeHint(self, option, index):
+        pm, lines, lh = self._layout(option, index)
+        icon_h = pm.height() if pm is not None else THUMB_H
+        return QSize(THUMB_W, self.PAD + icon_h + 2 + len(lines) * lh + self.PAD)
+
+    def paint(self, painter, option, index):
+        from PySide6.QtWidgets import QStyle
+        painter.save()
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        if selected:
+            painter.fillRect(option.rect, option.palette.highlight())
+            painter.setPen(option.palette.highlightedText().color())
+        else:
+            painter.fillRect(option.rect, option.palette.base().color())
+            painter.setPen(option.palette.text().color())
+
+        pm, lines, lh = self._layout(option, index)
+        r = option.rect
+        y = r.top() + self.PAD
+        if pm is not None:
+            painter.drawPixmap(r.left() + (r.width() - pm.width()) // 2, y, pm)
+            icon_h = pm.height()
+        else:
+            icon_h = THUMB_H     # undecodable image: leave an empty frame
+            painter.drawRect(r.left() + (r.width() - THUMB_W) // 2, y, THUMB_W, icon_h)
+
+        # drawText wants a rect: top-anchored, centered, one line per row.
+        y += icon_h + 2
+        for line in lines:
+            painter.drawText(r.left(), y, r.width(), lh, Qt.AlignHCenter | Qt.AlignTop, line)
+            y += lh
+        painter.restore()
 
 
 def _decode_jpeg(data: bytes, target: QSize) -> QImage:
