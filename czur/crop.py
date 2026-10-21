@@ -50,7 +50,8 @@ from PIL import Image
 # A "page" must cover at least this fraction of the frame. Below this the
 # bright blob is almost certainly noise (or a page so small / so low-contrast
 # that a crop would be unreliable) — better to leave the frame un-cropped.
-MIN_PAGE_FRAC = 0.05
+# Kept low enough for small items such as business cards (~3% of the frame).
+MIN_PAGE_FRAC = 0.01
 
 # And at most this fraction: a "page" that fills (almost) the whole frame is a
 # degenerate threshold (e.g. a blank / uniform frame where Otsu is undefined)
