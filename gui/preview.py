@@ -11,19 +11,38 @@ arrived in between.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
+from concurrent.futures import ThreadPoolExecutor
+
+import cv2
+import numpy as np
+from PySide6.QtCore import QPointF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QLabel
 
+from czur.crop import detect_page_quad
+
 REPAINT_INTERVAL_MS = 33    # ~30 fps cap; the device sends ~2.5 fps in practice
+
+CROP_OUTLINE_COLOR = QColor(255, 140, 0)    # orange
+CROP_SMOOTHING = 0.5        # EMA weight of the newest detection (1 = no smoothing)
+CROP_MAX_MISSES = 3         # keep the last outline this many failed detections
 
 
 class PreviewPane(QLabel):
     """Shows the latest preview frame, coalesced to at most one repaint per
     :data:`REPAINT_INTERVAL_MS`."""
 
+    _quad_done = Signal(object)     # (quad | None, (w, h)) from the detector thread
+
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._crop_outline = False  # draw the detected crop quad
+        self._quad = None           # smoothed (4, 2) float quad in source pixels
+        self._quad_size = None      # (w, h) of the image the quad refers to
+        self._quad_misses = 0
+        self._detect_busy = False
+        self._executor = None
+        self._quad_done.connect(self._on_quad)
         self.setAlignment(Qt.AlignCenter)
         self.setMinimumSize(480, 360)
         self.setStyleSheet(
@@ -49,9 +68,67 @@ class PreviewPane(QLabel):
         """Show / hide the vertical guide at the exact centre of the frame."""
         self._split_line = bool(on)
 
+    def set_crop_outline(self, on: bool):
+        """Show / hide the orange outline of the area auto-crop would keep."""
+        self._crop_outline = bool(on)
+        if not on:
+            self._quad = None
+
     def clear(self):
         """Drop any pending frame and return to the off placeholder."""
+        self._quad = None
         self._show_placeholder("Preview is off — press “Start preview”")
+
+    # -- crop outline ------------------------------------------------------------
+
+    def _start_detect(self, data: bytes):
+        """Run page detection on a background thread (skipped while one is busy)."""
+        if self._detect_busy:
+            return
+        if self._executor is None:
+            self._executor = ThreadPoolExecutor(max_workers=1)
+        self._detect_busy = True
+        self._executor.submit(self._detect, data)
+
+    def _detect(self, data: bytes):
+        quad, size = None, None
+        try:
+            gray = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)
+            if gray is not None:
+                size = (gray.shape[1], gray.shape[0])
+                quad = detect_page_quad(gray)
+        except Exception:    # noqa: BLE001 - a bad frame must not kill the thread
+            quad = None
+        self._quad_done.emit((quad, size))
+
+    def _on_quad(self, result):
+        self._detect_busy = False
+        quad, size = result
+        if quad is None or size is None:
+            self._quad_misses += 1
+            if self._quad_misses > CROP_MAX_MISSES:
+                self._quad = None
+            return
+        self._quad_misses = 0
+        new = quad.astype(np.float64)
+        if self._quad is not None and self._quad_size == size:
+            new = CROP_SMOOTHING * new + (1 - CROP_SMOOTHING) * self._quad
+        self._quad, self._quad_size = new, size
+
+    def _draw_outline(self, painter, pixmap, image_size):
+        if self._quad is None or self._quad_size is None:
+            return
+        sx = pixmap.width() / float(self._quad_size[0])
+        sy = pixmap.height() / float(self._quad_size[1])
+        poly = QPolygonF([QPointF(x * sx, y * sy) for x, y in self._quad])
+        painter.setPen(QPen(CROP_OUTLINE_COLOR, 2))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawPolygon(poly)
+
+    def closeEvent(self, event):
+        if self._executor is not None:
+            self._executor.shutdown(wait=False)
+        super().closeEvent(event)
 
     # -- internals ---------------------------------------------------------------
 
@@ -86,12 +163,18 @@ class PreviewPane(QLabel):
             return
         self.setText("")
         pixmap = self._fit_pixmap(QPixmap.fromImage(image))
-        if self._split_line:
+        if self._crop_outline:
+            self._start_detect(frame.data)
+        if self._split_line or (self._crop_outline and self._quad is not None):
             painter = QPainter(pixmap)
-            pen = QPen(QColor(255, 64, 64), 2)
-            pen.setStyle(Qt.DashLine)
-            painter.setPen(pen)
-            x = pixmap.width() // 2
-            painter.drawLine(x, 0, x, pixmap.height())
+            painter.setRenderHint(QPainter.Antialiasing)
+            if self._crop_outline:
+                self._draw_outline(painter, pixmap, image.size())
+            if self._split_line:
+                pen = QPen(QColor(255, 64, 64), 2)
+                pen.setStyle(Qt.DashLine)
+                painter.setPen(pen)
+                x = pixmap.width() // 2
+                painter.drawLine(x, 0, x, pixmap.height())
             painter.end()
         self.setPixmap(pixmap)

@@ -110,6 +110,7 @@ class MainWindow(QMainWindow):
         self.chk_crop = QCheckBox("Auto-crop")
         self.chk_crop.setChecked(bool(self.settings.crop))
         self.chk_crop.toggled.connect(self._on_crop_toggled)
+        self.preview.set_crop_outline(self.chk_crop.isChecked())
 
         # Split pages: a guide down the centre of the preview; each half of the
         # scan is then flattened/cropped/saved as its own page.
@@ -277,6 +278,7 @@ class MainWindow(QMainWindow):
     def _on_crop_toggled(self):
         """Left-panel auto-crop changed: persist the setting (used on next save)."""
         self.settings.crop = bool(self.chk_crop.isChecked())
+        self.preview.set_crop_outline(self.settings.crop)
         self.settings.save()
 
     def _open_path(self, path: str):
