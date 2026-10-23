@@ -34,6 +34,7 @@ DEFAULT_FLATTEN = False   # flatten the page using the laser image
 DEFAULT_CROP = True       # auto-crop the page (detect the sheet, drop the desk margin)
 DEFAULT_COTS = False      # trim off the finger cots holding a book open
 DEFAULT_DPI = 240         # resolution metadata written into the main image
+DEFAULT_DEBUG = False     # keep the original capture + original laser image on disk
 
 # A frame with at least this many pixels (W*H) is the "main" image; anything
 # smaller paired with it is the laser image. 4320x3240 (main) = ~14 Mpx,
@@ -96,7 +97,7 @@ def _next_number(outdir, base):
 
 def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT,
          mode=DEFAULT_MODE, crop=DEFAULT_CROP, dpi=DEFAULT_DPI, flatten=False,
-         split=False, cots=DEFAULT_COTS):
+         split=False, cots=DEFAULT_COTS, debug=DEFAULT_DEBUG):
     """Process each capture and write ``<base>_<n>.<ext>`` (the main image only).
 
     ``outdir`` is the session directory (already created — see
@@ -126,6 +127,14 @@ def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT,
     5. The color *mode* (``color`` / ``grayscale`` / ``bw``) is applied and the
        result is written as *format* (``jpg`` / ``png`` / ``tiff``) with *dpi*
        metadata.
+
+    Debug mode: when *debug* is true, the unprocessed originals are also kept on
+    disk alongside the processed result — the original main capture as
+    ``<base>_<n>_original.<ext>`` and the original laser image (if present) as
+    ``<base>_<n>_laser.jpg``. These are written exactly as captured, before any
+    flatten / crop / color processing, so they are useful for debugging the
+    pipeline. They are not returned in the result list (the processed result is
+    the one shown in the panel).
 
     A failing step is skipped (a scan is never lost). Returns the paths written
     (one per page, in capture order; two per main image when *split* is on).
@@ -159,9 +168,45 @@ def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT,
         for _ in range(2 if split else 1):
             n += 1
             pages.append(os.path.join(outdir, "%s_%0*d.%s" % (base, width, n, ext)))
+        # Debug: keep the unprocessed originals alongside the processed result.
+        # Written here (before _process) so they are exactly as captured.
+        if debug:
+            _keep_originals(main_f, laser_f, outdir, base, width, ext, pages[0])
         _process(main_f, laser_f, pages, mode, crop, dpi, flatten, cots)
         paths.extend(pages)
     return paths
+
+
+def _keep_originals(main_f, laser_f, outdir, base, width, ext, first_page_path):
+    """Write the unprocessed original capture + laser image next to the result.
+
+    The main capture is saved verbatim as ``<base>_<n>_original.<ext>`` and the
+    laser image (when present) as ``<base>_<n>_laser.jpg``. The scan number *n*
+    is taken from *first_page_path* (the first page of this capture), so the
+    originals line up with the processed result even when *split* produces two
+    pages (both share the same original pair). Failures are swallowed — a debug
+    artifact must never cause the scan itself to be lost.
+    """
+    try:
+        num = os.path.basename(first_page_path)
+        # Strip the extension, then the trailing digits to recover the number.
+        stem = os.path.splitext(num)[0]
+        digits = stem.rsplit("_", 1)[-1]
+        if not digits.isdigit():
+            return
+        n = int(digits)
+        pad = width
+        # Original main capture (byte-for-byte, no processing).
+        orig_main = os.path.join(outdir, "%s_%0*d_original.%s" % (base, pad, n, ext))
+        with open(orig_main, "wb") as fh:
+            fh.write(main_f.data)
+        # Original laser image (always JPG, as captured).
+        if laser_f is not None:
+            orig_laser = os.path.join(outdir, "%s_%0*d_laser.jpg" % (base, pad, n))
+            with open(orig_laser, "wb") as fh:
+                fh.write(laser_f.data)
+    except Exception:
+        pass
 
 
 def rotate_image(path, clockwise=True):

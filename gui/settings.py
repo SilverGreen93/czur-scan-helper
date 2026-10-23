@@ -21,6 +21,7 @@ import os
 
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import (
+    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -38,6 +39,7 @@ from czur.output import (
     DEFAULT_BASE,
     DEFAULT_COTS,
     DEFAULT_CROP,
+    DEFAULT_DEBUG,
     DEFAULT_DPI,
     DEFAULT_FLATTEN,
     DEFAULT_FORMAT,
@@ -78,6 +80,7 @@ class Settings:
         self.split = _as_bool(self._s.value("split", False))
         self.cots = _as_bool(self._s.value("cots", DEFAULT_COTS))
         self.dpi = self._s.value("dpi", DEFAULT_DPI)
+        self.debug = _as_bool(self._s.value("debug", DEFAULT_DEBUG))
 
     def save(self):
         """Persist the current values."""
@@ -91,6 +94,7 @@ class Settings:
         self._s.setValue("split", self.split)
         self._s.setValue("cots", self.cots)
         self._s.setValue("dpi", self.dpi)
+        self._s.setValue("debug", self.debug)
 
 
 class SettingsDialog(QDialog):
@@ -143,6 +147,19 @@ class SettingsDialog(QDialog):
         )
         self.lbl_format.setWordWrap(True)
 
+        # -- debug: keep unprocessed originals on disk -------------------------
+        self.chk_debug = QCheckBox(
+            "Keep original capture && laser image"
+        )
+        self.chk_debug.setChecked(bool(settings.debug))
+        self.lbl_debug = QLabel(
+            "When enabled, the unprocessed originals are also written to the session "
+            "folder alongside the processed result: the original capture as "
+            "<base>_<n>_original.<ext> and the original laser image as "
+            "<base>_<n>_laser.jpg. Useful for debugging the scan pipeline."
+        )
+        self.lbl_debug.setWordWrap(True)
+
         # -- layout -----------------------------------------------------------
         dir_row = QHBoxLayout()
         dir_row.addWidget(self.edt_outdir)
@@ -161,6 +178,8 @@ class SettingsDialog(QDialog):
         form.addRow("", self.rb_png)
         form.addRow("", self.rb_tiff)
         form.addRow("", self.lbl_format)
+        form.addRow("Debug:", self.chk_debug)
+        form.addRow("", self.lbl_debug)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._accept)
@@ -201,5 +220,6 @@ class SettingsDialog(QDialog):
         self._settings.width = width
         self._settings.format = fmt
         self._settings.dpi = dpi
+        self._settings.debug = bool(self.chk_debug.isChecked())
         self._settings.save()
         self.accept()
