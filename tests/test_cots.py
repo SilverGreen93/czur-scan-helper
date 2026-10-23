@@ -6,6 +6,10 @@ on a black rectangle) sit on the page margins. Verifies:
 
 * both cots are found and the cuts fall just inside them (the markings and the
   coloured cot tips are removed, the printed page is kept);
+* the cots are still found and removed when the frame (and so the cots) is
+  tilted, as when a cot is propped on a finger;
+* with only one cot in view, the page split falls on the frame centre, not
+  in the middle of what is left (which would cut a page in two);
 * images without cots (the crop samples, a blank frame) report nothing and pass
   through unchanged;
 * in ``output.save`` the trim happens before split and crop: the two split
@@ -31,7 +35,7 @@ from PIL import Image
 # Allow running as ``python tests/test_cots.py`` from the repo root.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from czur.cots import find_cot_span, trim_cots
+from czur.cots import find_cot_span, trim_cots, trim_cots_split
 from czur.output import save
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -71,6 +75,34 @@ def _check_book():
     print("ok  book: cuts at %d and %d of %d, kept %d px" % (left, right, w, right - left))
 
 
+def _check_tilted():
+    img = Image.open(BOOK).convert("RGB")
+    for angle in (-25, -15, 15, 25):
+        tilted = img.rotate(angle, resample=Image.BILINEAR, fillcolor=(22, 22, 22))
+        left, right = find_cot_span(tilted)
+        assert left is not None and right is not None, "tilt %d: cots not both found %r" % (angle, (left, right))
+        assert left < right, "tilt %d: cuts crossed %r" % (angle, (left, right))
+        kept = trim_cots(tilted)
+        assert _cot_pixels(kept) < 200, "tilt %d: cot colour left (%d px)" % (angle, _cot_pixels(kept))
+    print("ok  tilted cots (+-15, +-25 deg) found and removed")
+
+
+def _check_one_cot_split():
+    img = Image.open(BOOK).convert("RGB")
+    # Keep the left cot and the book, drop the right cot from the frame.
+    one = img.crop((0, 0, int(0.7 * img.width), img.height))
+    left, right = find_cot_span(one)
+    assert left is not None and right is None, "expected only the left cot: %r" % ((left, right),)
+    trimmed, mid = trim_cots_split(one)
+    assert trimmed.width == one.width - left, "left cut not applied"
+    assert mid == one.width // 2 - left, "split %d should be the frame centre %d shifted by the cut" % (
+        mid, one.width // 2 - left)
+    # With both cots the split is the middle between them instead.
+    both, mid_both = trim_cots_split(img)
+    assert mid_both == both.width // 2, "both cots: split should be the middle of the kept area"
+    print("ok  one cot: split on the frame centre (%d of %d); both cots: on the middle" % (mid, trimmed.width))
+
+
 def _check_no_cots():
     for path in NO_COTS:
         img = Image.open(path).convert("RGB")
@@ -107,6 +139,8 @@ def _check_pipeline():
 
 if __name__ == "__main__":
     _check_book()
+    _check_tilted()
+    _check_one_cot_split()
     _check_no_cots()
     _check_pipeline()
     print("PASS test_cots")

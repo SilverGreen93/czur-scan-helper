@@ -17,13 +17,17 @@ cot colour:
        candidate (this rejects letter counters, halftone dots and the like).
     3. Grow the candidate to its black rectangle (morphological closing fills
        the circles and stripes) and check its size and proportions against the
-       circle diameter.
+       circle diameter. A cot propped on a finger is often tilted, so this is
+       tried at a range of angles around the candidate and the angle that gives
+       the largest valid rectangle wins.
     4. The left-most marking in the left half and the right-most in the right
        half are the two cots. Their inner edges are where the page begins.
 
 The cut is made at the marking's inner edge, then pushed further toward the page
 while the cot's coloured tip continues (strongly saturated pixels in the
-marking's rows), so no cap is left in the crop. The tip search is bounded, so a
+marking's rows, measured along the cot's own axis), so no cap is left in the
+crop. The cut line is vertical, so for a tilted cot it clears the outermost
+corner of the marking + tip outline. The tip search is bounded, so a
 coloured picture on the page cannot drag the cut far. If the tip cannot be
 recognised (e.g. a grayscale input), the marking edge is used.
 
@@ -51,15 +55,17 @@ FILL_MIN = 0.65
 # darker than BLACK_MAX (at least RING_DARK_FRAC of a ring at 1.5 radii).
 WHITE_MIN = 170
 BLACK_MAX = 90
-RING_DARK_FRAC = 0.75
+RING_DARK_FRAC = 0.6
 
 # Circles of one marking differ in diameter by at most this fraction, and are
 # linked when their centres are within NEIGHBOUR_DIST diameters.
 SIZE_TOL = 0.2
 NEIGHBOUR_DIST = 2.2
 
-# A marking has at least MIN_DOTS circles stacked over at least MIN_COLUMN_D
-# diameters, no wider than MAX_COLUMN_W diameters (they zig-zag in two columns).
+# A marking has at least MIN_DOTS circles stacked along its axis over at least
+# MIN_COLUMN_D diameters, no wider than MAX_COLUMN_W diameters across it (they
+# zig-zag in two columns). Measured along the cluster's principal axes, so the
+# marking may be tilted.
 MIN_DOTS = 3
 MIN_COLUMN_D = 1.2
 MAX_COLUMN_W = 1.3
@@ -72,6 +78,15 @@ RECT_W = (3.3, 5.2)
 RECT_H = (4.6, 7.5)
 RECT_DARK_MIN = 0.8
 RECT_FILL_MIN = 0.85
+
+# Tilt: the marking is looked for at angles within +-ANGLE_MAX degrees, first
+# every ANGLE_COARSE degrees, then refined around the best by ANGLE_FINE steps.
+# RECT_REACH (circle diameters) is how far around the circles the search window
+# reaches (marking + tip, whatever the tilt).
+ANGLE_MAX = 45
+ANGLE_COARSE = 6.0
+ANGLE_FINE = 1.5
+RECT_REACH = 14
 
 # Pushing the cut past the marking to the end of the cot's coloured tip.
 TIP_MAX_MARKING_W = 1.3     # search at most this many marking widths
@@ -101,17 +116,16 @@ def find_cot_span(img) -> Tuple[Optional[int], Optional[int]]:
     scale = min(1.0, WORK_WIDTH / float(w))
     small = cv2.resize(bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else bgr
     sw = small.shape[1]
-    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
 
-    markings = _find_markings(gray)
+    markings = _find_markings(small)
     left = right = None
     best_left = best_right = 0
-    for x0, y0, x1, y1, ndots in markings:
-        if (x0 + x1) / 2.0 < sw / 2.0:
+    for cx, ndots, cut_if_left, cut_if_right in markings:
+        if cx < sw / 2.0:
             if ndots > best_left:
-                best_left, left = ndots, _inner_cut(small, (x0, y0, x1, y1), +1)
+                best_left, left = ndots, cut_if_left
         elif ndots > best_right:
-            best_right, right = ndots, _inner_cut(small, (x0, y0, x1, y1), -1)
+            best_right, right = ndots, cut_if_right
 
     pad = PAD_FRAC * sw
     left = None if left is None else left + pad
@@ -129,17 +143,33 @@ def trim_cots(img) -> Image.Image:
 
     Returns *img* unchanged (as a Pillow image) when no cot is found.
     """
+    return trim_cots_split(img)[0]
+
+
+def trim_cots_split(img) -> Tuple[Image.Image, int]:
+    """Trim like :func:`trim_cots` and also return where to split the result in two pages.
+
+    The split position is the middle between the cuts when *both* cots were
+    found: the cots sit on the outer margins, so that is the gutter. With one
+    cot (or none) the middle of what is left says nothing about the gutter (the
+    missing side may still hold the desk or a hand), so the original frame
+    centre is used instead, shifted by whatever was cut from the left.
+    """
     pil = img if isinstance(img, Image.Image) else _to_pil(img)
     left, right = find_cot_span(pil)
-    if left is None and right is None:
-        return pil
     x0 = 0 if left is None else max(0, left)
     x1 = pil.width if right is None else min(pil.width, right)
-    return pil.crop((x0, 0, x1, pil.height))
+    trimmed = pil if (left is None and right is None) else pil.crop((x0, 0, x1, pil.height))
+    if left is not None and right is not None:
+        mid = (x1 - x0) // 2
+    else:
+        mid = pil.width // 2 - x0
+    return trimmed, min(max(mid, 1), max(trimmed.width - 1, 1))
 
 
-def _find_markings(gray: np.ndarray):
-    """Return ``[(x0, y0, x1, y1, n_dots), ...]`` marking rectangles (work pixels)."""
+def _find_markings(bgr: np.ndarray):
+    """Return ``[(centre_x, n_dots, cut_if_left_cot, cut_if_right_cot), ...]`` (work pixels)."""
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     dots = _find_dots(gray)
     if len(dots) < MIN_DOTS:
         return []
@@ -149,13 +179,81 @@ def _find_markings(gray: np.ndarray):
             continue
         pts = np.array([(x, y) for x, y, _ in cluster])
         d = float(np.median([dd for _, _, dd in cluster]))
-        if np.ptp(pts[:, 1]) < MIN_COLUMN_D * d or np.ptp(pts[:, 0]) > MAX_COLUMN_W * d:
+        centred = pts - pts.mean(axis=0)
+        axes = np.linalg.svd(centred)[2]
+        major = np.ptp(centred @ axes[0])
+        minor = np.ptp(centred @ axes[1])
+        if major < MIN_COLUMN_D * d or minor > MAX_COLUMN_W * d:
             continue
-        span = (pts[:, 0].min(), pts[:, 0].max(), pts[:, 1].min(), pts[:, 1].max())
-        rect = _marking_rect(gray, pts.mean(axis=0), d, span)
-        if rect is not None:
-            out.append(rect + (len(cluster),))
+        cuts = _fit_marking(gray, bgr, pts, d)
+        if cuts is not None:
+            out.append((float(pts[:, 0].mean()), len(cluster)) + cuts)
     return out
+
+
+def _window(img: np.ndarray, cx: int, cy: int, r: int, fill):
+    """The ``(2r+1)`` square of *img* centred on pixel (*cx*, *cy*), with *fill*
+    outside the image. Returns ``(window, (x_origin, y_origin))``."""
+    h, w = img.shape[:2]
+    out = np.full((2 * r + 1, 2 * r + 1) + img.shape[2:], fill, dtype=img.dtype)
+    x0, y0 = cx - r, cy - r
+    sx0, sy0, sx1, sy1 = max(0, x0), max(0, y0), min(w, cx + r + 1), min(h, cy + r + 1)
+    if sx1 > sx0 and sy1 > sy0:
+        out[sy0 - y0:sy1 - y0, sx0 - x0:sx1 - x0] = img[sy0:sy1, sx0:sx1]
+    return out, (x0, y0)
+
+
+def _fit_marking(gray: np.ndarray, bgr: np.ndarray, pts: np.ndarray, d: float):
+    """Fit the (possibly tilted) marking around the circles at *pts*.
+
+    The window around the circles is rotated through the candidate angles and
+    the dark rectangle grown in each; the angle with the largest valid rectangle
+    is the marking's. Returns ``(cut_if_left_cot, cut_if_right_cot)`` as work
+    pixel x positions, or ``None`` if no angle gives a marking-shaped rectangle.
+    """
+    r = int(round(RECT_REACH * d))
+    cx, cy = (int(round(v)) for v in pts.mean(axis=0))
+    win_g, (ox, oy) = _window(gray, cx, cy, r, 255)
+    win_c, _ = _window(bgr, cx, cy, r, (255, 255, 255))
+    local = pts - (ox, oy)
+    size = (2 * r + 1, 2 * r + 1)
+
+    def attempt(angle):
+        m = cv2.getRotationMatrix2D((r, r), angle, 1.0)
+        rotated = cv2.warpAffine(win_g, m, size, flags=cv2.INTER_LINEAR, borderValue=255)
+        p = local @ m[:, :2].T + m[:, 2]
+        span = (p[:, 0].min(), p[:, 0].max(), p[:, 1].min(), p[:, 1].max())
+        rect = _marking_rect(rotated, d, span)
+        if rect is None:
+            return None
+        return (rect[2] - rect[0]) * (rect[3] - rect[1]), -abs(angle), angle, rect
+
+    best = None
+    for angle in np.arange(-ANGLE_MAX, ANGLE_MAX + 1e-6, ANGLE_COARSE):
+        found = attempt(float(angle))
+        if found is not None and (best is None or found[:2] > best[:2]):
+            best = found
+    if best is None:
+        return None
+    for delta in (-3 * ANGLE_FINE, -2 * ANGLE_FINE, -ANGLE_FINE, ANGLE_FINE, 2 * ANGLE_FINE, 3 * ANGLE_FINE):
+        found = attempt(best[2] + delta)
+        if found is not None and found[0] > best[0]:
+            best = found
+
+    _, _, angle, (x0, y0, x1, y1) = best
+    m = cv2.getRotationMatrix2D((r, r), angle, 1.0)
+    inverse = cv2.invertAffineTransform(m)
+    rotated_c = cv2.warpAffine(win_c, m, size, flags=cv2.INTER_LINEAR, borderValue=(255, 255, 255))
+    cuts = []
+    for direction in (+1, -1):
+        tip = _tip_length(rotated_c, (x0, y0, x1, y1), direction)
+        if direction > 0:
+            outline = [(x0, y0), (x1 + tip, y0), (x1 + tip, y1), (x0, y1)]
+        else:
+            outline = [(x0 - tip, y0), (x1, y0), (x1, y1), (x0 - tip, y1)]
+        back = np.array(outline, dtype=np.float64) @ inverse[:, :2].T + inverse[:, 2] + (ox, oy)
+        cuts.append(float(back[:, 0].max() if direction > 0 else back[:, 0].min()))
+    return cuts[0], cuts[1]
 
 
 def _find_dots(gray: np.ndarray):
@@ -203,7 +301,7 @@ def _cluster(dots):
     return list(groups.values())
 
 
-def _marking_rect(gray: np.ndarray, centre, d: float, span):
+def _marking_rect(gray: np.ndarray, d: float, span):
     """Bounding box ``(x0, y0, x1, y1)`` of the black rectangle around the circles, or ``None``.
 
     *span* is the circles' ``(x_min, x_max, y_min, y_max)``. Starting from it,
@@ -240,17 +338,16 @@ def _marking_rect(gray: np.ndarray, centre, d: float, span):
     return int(x0), int(y0), int(x1), int(y1)
 
 
-def _inner_cut(bgr: np.ndarray, rect, direction: int) -> float:
-    """x of the cut for one cot (work pixels).
+def _tip_length(bgr: np.ndarray, rect, direction: int) -> int:
+    """Length (pixels) of the cot's coloured tip beyond the marking's inner edge.
 
+    *rect* is the marking in an image where the cot lies along the x axis.
     *direction* is ``+1`` for the left cot (the page lies to the right of its
-    marking) and ``-1`` for the right cot. Starts at the marking's inner edge
-    and extends over the cot's coloured tip.
+    marking) and ``-1`` for the right cot. Walks from the inner edge while the
+    marking's rows stay strongly coloured; 0 when the tip cannot be recognised.
     """
     x0, y0, x1, y1 = rect
     edge = x1 if direction > 0 else x0
-    if bgr.ndim < 3:
-        return float(edge)
     hsv = cv2.cvtColor(bgr[y0:y1], cv2.COLOR_BGR2HSV)
     tip = (hsv[..., 1] >= TIP_SAT_MIN) & (hsv[..., 2] >= TIP_VAL_MIN)
     limit = int(TIP_MAX_MARKING_W * (x1 - x0))
@@ -265,7 +362,7 @@ def _inner_cut(bgr: np.ndarray, rect, direction: int) -> float:
             gap += 1
             if gap > TIP_GAP_PX:
                 break
-    return float(edge + direction * last)
+    return last
 
 
 def _to_bgr(img) -> Optional[np.ndarray]:

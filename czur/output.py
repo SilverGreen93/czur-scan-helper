@@ -248,13 +248,13 @@ def _process(main_f, laser_f, pages, mode=DEFAULT_MODE, crop=DEFAULT_CROP,
                 img = _flatten.apply_scale(img, scale)
         except Exception:
             pass
+    mid = img.width // 2
     if cots:
         try:
-            img = _cots.trim_cots(img)
+            img, mid = _cots.trim_cots_split(img)
         except Exception:
             pass
     if split:
-        mid = img.width // 2
         halves = [img.crop((0, 0, mid, img.height)),
                   img.crop((mid, 0, img.width, img.height))]
     else:

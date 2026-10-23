@@ -171,12 +171,12 @@ class PreviewPane(QLabel):
         painter.drawPolygon(poly)
 
     def _split_x(self, pixmap):
-        """x of the split guide on *pixmap*: the middle of what saving will keep
-        (between the cuts when finger cots are detected, else the frame centre)."""
+        """x of the split guide on *pixmap*: between the cuts when *both* finger
+        cots are detected (the gutter), else the frame centre, as when saving."""
         if self._cots and self._span is not None and self._span_size:
             left, right = self._span
-            mid = ((left or 0) + (self._span_size[0] if right is None else right)) / 2.0
-            return int(round(mid * pixmap.width() / float(self._span_size[0])))
+            if left is not None and right is not None:
+                return int(round((left + right) / 2.0 * pixmap.width() / float(self._span_size[0])))
         return pixmap.width() // 2
 
     def _draw_cot_cuts(self, painter, pixmap):
