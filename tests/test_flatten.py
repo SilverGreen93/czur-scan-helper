@@ -13,7 +13,10 @@ Verifies:
   grow, and a visibly bent page (> 8 px) must at least be halved. The laser
   lines are *not* expected to become straight — the laser arrives at a steep
   angle and moves much more than the page content does;
-* the flatten keeps the image size and never drops the image.
+* the flatten keeps the image size and never drops the image;
+* with an ``x_range`` (the clean paper between two finger cots) a raised cot or
+  hand, which lifts the laser lines far above any page curl, does not bend the
+  paper: the correction over the paper stays flat (it does not without a range).
 
 Usage::
 
@@ -35,7 +38,7 @@ from PIL import Image
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from czur.crop import detect_page_quad
-from czur.flatten import detect_lines, flatten, flatten_bytes
+from czur.flatten import detect_lines, flatten, flatten_bytes, flatten_scale
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SAMPLES = [
@@ -147,6 +150,41 @@ def _check_no_lines():
     print("ok  no-laser fallback  (frame passes through unchanged)")
 
 
+def _synthetic_laser(lift=0, lift_x=(100, 360), ramp=40, w=1536, h=1152):
+    """A flat page on a dark desk with three red laser lines; the lines are
+    raised by *lift* px over *lift_x* (a finger cot and hand on the left)."""
+    img = np.full((h, w, 3), 28, np.uint8)
+    img[150:1000, 200:1350] = (225, 222, 215)
+    noise = np.random.RandomState(1).randint(-6, 7, img.shape)
+    img = np.clip(img.astype(int) + noise, 0, 255).astype(np.uint8)
+    for y0 in (350, 600, 850):
+        for x in range(100, 1451):
+            t = 0.0
+            if lift_x[0] <= x <= lift_x[1]:
+                t = 1.0
+            elif lift_x[1] < x < lift_x[1] + ramp:
+                t = 1.0 - (x - lift_x[1]) / float(ramp)
+            y = int(round(y0 - lift * t))
+            img[y - 1:y + 2, x] = (255, 20, 20)
+    return img
+
+
+def _check_cot_lift():
+    """A raised cot must not bend the paper once flatten is told where the paper is."""
+    w = 1536
+    paper = slice(int(0.36 * w), int(0.88 * w))          # clear of the cot region
+    flat = flatten_scale(_synthetic_laser(0))
+    assert flat is not None and abs(flat[:, paper] - 1.0).max() < 1e-3, "flat frame must not be corrected"
+    lifted = _synthetic_laser(40)
+    plain = flatten_scale(lifted)
+    ranged = flatten_scale(lifted, x_range=(0.30, 1.0))
+    bent = float(abs(plain[:, paper] - 1.0).max())
+    kept = float(abs(ranged[:, paper] - 1.0).max())
+    assert bent > 0.02, "test setup: the lift should distort the paper without a range (%.4f)" % bent
+    assert kept < 0.003, "x_range must keep the cot lift out of the correction (%.4f)" % kept
+    print("ok  cot lift of 40 px: paper distortion %.1f%% without a range, %.2f%% with" % (100 * bent, 100 * kept))
+
+
 def main():
     import argparse
     ap = argparse.ArgumentParser(description="Validate the laser-line flatten algorithm.")
@@ -160,6 +198,7 @@ def main():
         assert os.path.exists(path), "missing sample: %s" % path
         _check(os.path.basename(path), path, outdir)
     _check_no_lines()
+    _check_cot_lift()
     print("PASS test_flatten")
 
 

@@ -110,7 +110,8 @@ def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT,
 
     1. If *flatten* is true and a laser image is present, the page curvature is
        measured on the laser image and applied to the 12 MP image (no
-       re-detection on the large image). The laser image is then dropped.
+       re-detection on the large image). The laser image is then dropped. With
+       *cots*, only the paper between the cots is measured (see below).
     2. If *cots* is true, the finger cots holding the book open are found by
        their printed markings and everything outside them (left of the left
        cot, right of the right cot) is cut away. This comes after flatten (which
@@ -243,7 +244,17 @@ def _process(main_f, laser_f, pages, mode=DEFAULT_MODE, crop=DEFAULT_CROP,
     img.load()
     if do_flatten:
         try:
-            scale = _flatten.flatten_scale(Image.open(io.BytesIO(laser_f.data)))
+            # With finger cots the clean paper lies between them: the laser lines
+            # over a cot or the hand holding it are far above the page and must
+            # not be measured as page curvature. Their position is read here, on
+            # the unflattened frame; the trim itself happens after flattening.
+            x_range = None
+            if cots:
+                left, right = _cots.find_cot_span(img)
+                if left is not None or right is not None:
+                    x_range = (0.0 if left is None else left / float(img.width),
+                               1.0 if right is None else right / float(img.width))
+            scale = _flatten.flatten_scale(Image.open(io.BytesIO(laser_f.data)), x_range=x_range)
             if scale is not None:
                 img = _flatten.apply_scale(img, scale)
         except Exception:

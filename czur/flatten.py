@@ -114,20 +114,38 @@ def flatten(img, min_lines: int = 2, aggression: float = DEFAULT_AGGRESSION) -> 
 
 
 def flatten_scale(laser, min_lines: int = 2,
-                  aggression: float = DEFAULT_AGGRESSION) -> Optional[np.ndarray]:
+                  aggression: float = DEFAULT_AGGRESSION,
+                  x_range: Optional[tuple] = None) -> Optional[np.ndarray]:
     """Per-pixel perspective magnification measured from the laser image *laser*.
 
     Returns a ``(h, w)`` float32 map (1.0 where the page is flat) at the laser
     image's resolution, or ``None`` if fewer than *min_lines* laser lines are
     detected. The map is dimensionless, so :func:`apply_scale` can resample it to
     a larger image of the same scene (the 12 MP still) without re-detecting.
+
+    *x_range* is an optional ``(left, right)`` pair of fractions of the width
+    that bound the clean paper. Anything raised outside it (finger cots, a hand
+    holding one) lifts the laser lines far more than any page curl, and would be
+    measured as page curvature and bend the whole page. With a range, the page
+    outline and the stretch of each laser line that is measured are confined to
+    it, so the cots and hand never enter the correction.
     """
     src = _to_array(laser)
     h, w = src.shape[:2]
     lines = detect_lines(src)
     if len(lines) < min_lines:
         return None
-    quad = detect_page_quad(src)
+    if x_range is None:
+        quad = detect_page_quad(src)
+    else:
+        x0 = int(round(max(0.0, min(1.0, x_range[0])) * w))
+        x1 = int(round(max(0.0, min(1.0, x_range[1])) * w))
+        if x1 - x0 < 0.2 * w:
+            x0, x1 = 0, w
+        quad = detect_page_quad(src[:, x0:x1])
+        if quad is None:
+            quad = np.array([[0, 0], [x1 - x0 - 1, 0], [x1 - x0 - 1, h - 1], [0, h - 1]])
+        quad = quad + np.array([x0, 0])
     lift = -_displacement_field(lines, h, w, quad)
     gain = PERSPECTIVE_GAIN / w * max(0.0, min(2.0, float(aggression)))
     return (1.0 + gain * lift).astype(np.float32)
