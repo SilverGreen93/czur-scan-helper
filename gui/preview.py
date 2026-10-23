@@ -19,11 +19,13 @@ from PySide6.QtCore import QPointF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QLabel
 
+from czur.cots import find_cot_span
 from czur.crop import detect_page_quad
 
 REPAINT_INTERVAL_MS = 33    # ~30 fps cap; the device sends ~2.5 fps in practice
 
 CROP_OUTLINE_COLOR = QColor(255, 140, 0)    # orange
+COT_CUT_COLOR = QColor(80, 220, 120)        # green: where the finger cots are cut off
 CROP_SMOOTHING = 0.5        # EMA weight of the newest detection (1 = no smoothing)
 CROP_MAX_MISSES = 3         # keep the last outline this many failed detections
 CROP_STABLE_TOL = 0.03      # corners may move this fraction of the diagonal and still "agree"
@@ -34,11 +36,15 @@ class PreviewPane(QLabel):
     """Shows the latest preview frame, coalesced to at most one repaint per
     :data:`REPAINT_INTERVAL_MS`."""
 
-    _quad_done = Signal(object)     # (quad | None, (w, h)) from the detector thread
+    _quad_done = Signal(object)     # (quad | None, (w, h), cot span) from the detector thread
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._crop_outline = False  # draw the detected crop quad
+        self._cots = False          # trim the finger cots first (and show the cut lines)
+        self._span = None           # (left, right) cot cut x in source pixels, either may be None
+        self._span_size = None
+        self._span_misses = 0
         self._quad = None           # smoothed (4, 2) float quad in source pixels
         self._quad_size = None      # (w, h) of the image the quad refers to
         self._quad_misses = 0
@@ -77,9 +83,16 @@ class PreviewPane(QLabel):
         if not on:
             self._quad = None
 
+    def set_cots(self, on: bool):
+        """Detect the finger cots: draw their cut lines and outline only what is between them."""
+        self._cots = bool(on)
+        self._span = None
+        self._quad = None
+
     def clear(self):
         """Drop any pending frame and return to the off placeholder."""
         self._quad = None
+        self._span = None
         self._show_placeholder("Preview is off — press “Start preview”")
 
     # -- crop outline ------------------------------------------------------------
@@ -91,22 +104,39 @@ class PreviewPane(QLabel):
         if self._executor is None:
             self._executor = ThreadPoolExecutor(max_workers=1)
         self._detect_busy = True
-        self._executor.submit(self._detect, data)
+        self._executor.submit(self._detect, data, self._cots)
 
-    def _detect(self, data: bytes):
-        quad, size = None, None
+    def _detect(self, data: bytes, cots: bool):
+        """Same order as saving: cot trim first, then page detection on what is left."""
+        quad, size, span = None, None, None
         try:
-            gray = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)
-            if gray is not None:
-                size = (gray.shape[1], gray.shape[0])
-                quad = detect_page_quad(gray)
+            img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+            if img is not None:
+                size = (img.shape[1], img.shape[0])
+                x0 = 0
+                if cots:
+                    left, right = find_cot_span(img)
+                    if left is not None or right is not None:
+                        span = (left, right)
+                        x0 = left or 0
+                        img = img[:, x0:(size[0] if right is None else right)]
+                if self._crop_outline and img.shape[1] > 0:
+                    quad = detect_page_quad(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
+                    if quad is not None:
+                        quad = quad + [x0, 0]
         except Exception:    # noqa: BLE001 - a bad frame must not kill the thread
             quad = None
-        self._quad_done.emit((quad, size))
+        self._quad_done.emit((quad, size, span))
 
     def _on_quad(self, result):
         self._detect_busy = False
-        quad, size = result
+        quad, size, span = result
+        if span is not None:
+            self._span, self._span_size, self._span_misses = span, size, 0
+        else:
+            self._span_misses += 1
+            if self._span_misses > CROP_MAX_MISSES:
+                self._span = None
         if quad is None or size is None:
             self._quad_misses += 1
             if self._quad_misses > CROP_MAX_MISSES:
@@ -139,6 +169,26 @@ class PreviewPane(QLabel):
         painter.setPen(QPen(CROP_OUTLINE_COLOR, 2))
         painter.setBrush(Qt.NoBrush)
         painter.drawPolygon(poly)
+
+    def _split_x(self, pixmap):
+        """x of the split guide on *pixmap*: the middle of what saving will keep
+        (between the cuts when finger cots are detected, else the frame centre)."""
+        if self._cots and self._span is not None and self._span_size:
+            left, right = self._span
+            mid = ((left or 0) + (self._span_size[0] if right is None else right)) / 2.0
+            return int(round(mid * pixmap.width() / float(self._span_size[0])))
+        return pixmap.width() // 2
+
+    def _draw_cot_cuts(self, painter, pixmap):
+        if self._span is None or not self._span_size:
+            return
+        pen = QPen(COT_CUT_COLOR, 2)
+        pen.setStyle(Qt.DashLine)
+        painter.setPen(pen)
+        for x in self._span:
+            if x is not None:
+                px = int(round(x * pixmap.width() / float(self._span_size[0])))
+                painter.drawLine(px, 0, px, pixmap.height())
 
     def closeEvent(self, event):
         if self._executor is not None:
@@ -178,18 +228,21 @@ class PreviewPane(QLabel):
             return
         self.setText("")
         pixmap = self._fit_pixmap(QPixmap.fromImage(image))
-        if self._crop_outline:
+        if self._crop_outline or self._cots:
             self._start_detect(frame.data)
-        if self._split_line or (self._crop_outline and self._quad is not None):
+        if (self._split_line or (self._crop_outline and self._quad is not None)
+                or (self._cots and self._span is not None)):
             painter = QPainter(pixmap)
             painter.setRenderHint(QPainter.Antialiasing)
+            if self._cots:
+                self._draw_cot_cuts(painter, pixmap)
             if self._crop_outline:
                 self._draw_outline(painter, pixmap, image.size())
             if self._split_line:
                 pen = QPen(QColor(255, 64, 64), 2)
                 pen.setStyle(Qt.DashLine)
                 painter.setPen(pen)
-                x = pixmap.width() // 2
+                x = self._split_x(pixmap)
                 painter.drawLine(x, 0, x, pixmap.height())
             painter.end()
         self.setPixmap(pixmap)

@@ -79,6 +79,10 @@ SAFETY_MARGIN_FRAC = 0.003
 # empty desk with glare ~0-3.
 MIN_BOUNDARY_STEP = 12.0
 
+# An edge hull is taken for a fragment of the (larger, sharper) Otsu hull when at
+# least this fraction of its area lies inside that hull.
+FRAGMENT_INSIDE = 0.95
+
 # Full-resolution refinement of the coarse quad (see _refine_quad): the window
 # searched around the quad, the smallest area (vs. the coarse quad) a refined
 # result may have, and the final outward margin in full-resolution pixels.
@@ -102,18 +106,17 @@ def detect_page_quad(img, min_frac: float = MIN_PAGE_FRAC) -> Optional[np.ndarra
     sh, sw = small.shape[:2]
     frame = float(sh * sw)
 
-    hull = None
-    for finder in (_page_hull_edges, _page_hull_otsu):
-        cand = finder(small)
-        if cand is None or not (min_frac * frame <= cv2.contourArea(cand) <= MAX_PAGE_FRAC * frame):
-            continue
-        step = _boundary_step(small, cand)
-        if step is not None and step < MIN_BOUNDARY_STEP:
-            continue    # soft glare / lighting gradient, not a page edge
-        hull = cand
-        break
-    if hull is None:
+    edges = _candidate(small, _page_hull_edges, min_frac)
+    otsu = _candidate(small, _page_hull_otsu, min_frac)
+    if edges is None:
+        best = otsu
+    elif otsu is not None and _is_fragment(edges, otsu):
+        best = otsu     # the edges found only part of the bright page
+    else:
+        best = edges
+    if best is None:
         return None
+    hull = best[0]
 
     margin = SAFETY_MARGIN_FRAC * float(np.hypot(sh, sw))
     quad = _enclosing_quad(hull.reshape(-1, 2).astype(np.float64), margin)
@@ -157,6 +160,36 @@ def _refine_quad(gray: np.ndarray, quad: np.ndarray) -> np.ndarray:
         return quad
     refined = _enclosing_quad(hull.reshape(-1, 2).astype(np.float64), REFINE_MARGIN_PX)
     return refined + [x0, y0]
+
+
+def _candidate(small: np.ndarray, finder, min_frac: float):
+    """Run one hull *finder*; return ``(hull, boundary_step)`` if it is a plausible page, else ``None``."""
+    hull = finder(small)
+    if hull is None:
+        return None
+    frame = float(small.shape[0] * small.shape[1])
+    if not (min_frac * frame <= cv2.contourArea(hull) <= MAX_PAGE_FRAC * frame):
+        return None
+    step = _boundary_step(small, hull)
+    if step is not None and step < MIN_BOUNDARY_STEP:
+        return None     # soft glare / lighting gradient, not a page edge
+    return hull, step
+
+
+def _is_fragment(part, whole) -> bool:
+    """True if candidate *part* is a piece of candidate *whole*: it lies (almost)
+    entirely inside it and *whole* has the sharper boundary.
+
+    The edge finder can latch onto a fragment of the page outline (e.g. when the
+    page spans the full frame width, so only its top and bottom edges exist);
+    its hull then sits inside the true page, with a weak boundary step.
+    """
+    (hull_p, step_p), (hull_w, step_w) = part, whole
+    if step_p is None or step_w is None or step_w <= step_p:
+        return False
+    area_p = cv2.contourArea(hull_p)
+    inter, _ = cv2.intersectConvexConvex(hull_p.astype(np.float32), hull_w.astype(np.float32))
+    return area_p > 0 and inter >= FRAGMENT_INSIDE * area_p
 
 
 def _boundary_step(gray: np.ndarray, hull: np.ndarray, band: int = 5) -> Optional[float]:

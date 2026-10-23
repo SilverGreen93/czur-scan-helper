@@ -112,6 +112,15 @@ class MainWindow(QMainWindow):
         self.chk_crop.toggled.connect(self._on_crop_toggled)
         self.preview.set_crop_outline(self.chk_crop.isChecked())
 
+        # Finger cots: find the cots holding a book open (by the printed circles
+        # on them) and cut away everything outside them, before split / crop.
+        self.chk_cots = QCheckBox("Finger cots")
+        self.chk_cots.setToolTip("Detect the finger cots holding the book open and cut off "
+                                 "everything outside them (before splitting and cropping)")
+        self.chk_cots.setChecked(bool(self.settings.cots))
+        self.chk_cots.toggled.connect(self._on_cots_toggled)
+        self.preview.set_cots(self.chk_cots.isChecked())
+
         # Split pages: a guide down the centre of the preview; each half of the
         # scan is then flattened/cropped/saved as its own page.
         self.chk_split = QCheckBox("Split pages")
@@ -152,6 +161,7 @@ class MainWindow(QMainWindow):
         mode.addSpacing(8)
         mode.addWidget(QLabel("Page"))
         mode.addWidget(self.chk_flatten)
+        mode.addWidget(self.chk_cots)
         mode.addWidget(self.chk_crop)
         mode.addWidget(self.chk_split)
         mode.addSpacing(8)
@@ -273,6 +283,12 @@ class MainWindow(QMainWindow):
         """Left-panel split changed: show/hide the centre guide and persist."""
         self.settings.split = bool(self.chk_split.isChecked())
         self.preview.set_split_line(self.settings.split)
+        self.settings.save()
+
+    def _on_cots_toggled(self):
+        """Left-panel finger-cot trim changed: persist and update the preview guides."""
+        self.settings.cots = bool(self.chk_cots.isChecked())
+        self.preview.set_cots(self.settings.cots)
         self.settings.save()
 
     def _on_crop_toggled(self):
@@ -409,7 +425,8 @@ class MainWindow(QMainWindow):
         try:
             paths = save(frames, self._session_dir, self.settings.base, self.settings.width,
                          self.settings.format, self._color_mode, self.settings.crop,
-                         self.settings.dpi, self.settings.flatten, self.settings.split)
+                         self.settings.dpi, self.settings.flatten, self.settings.split,
+                         self.settings.cots)
         except OSError as e:
             self._on_error("could not save stills: %s" % e)
             return

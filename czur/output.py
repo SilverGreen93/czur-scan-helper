@@ -22,6 +22,7 @@ from datetime import datetime
 
 from PIL import Image
 
+from . import cots as _cots
 from . import crop as _crop
 from . import flatten as _flatten
 
@@ -31,6 +32,7 @@ DEFAULT_FORMAT = "jpg"    # format of the main image (the laser image is dropped
 DEFAULT_MODE = "color"    # color mode of the main image (laser image is always color)
 DEFAULT_FLATTEN = False   # flatten the page using the laser image
 DEFAULT_CROP = True       # auto-crop the page (detect the sheet, drop the desk margin)
+DEFAULT_COTS = False      # trim off the finger cots holding a book open
 DEFAULT_DPI = 240         # resolution metadata written into the main image
 
 # A frame with at least this many pixels (W*H) is the "main" image; anything
@@ -94,7 +96,7 @@ def _next_number(outdir, base):
 
 def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT,
          mode=DEFAULT_MODE, crop=DEFAULT_CROP, dpi=DEFAULT_DPI, flatten=False,
-         split=False):
+         split=False, cots=DEFAULT_COTS):
     """Process each capture and write ``<base>_<n>.<ext>`` (the main image only).
 
     ``outdir`` is the session directory (already created — see
@@ -109,12 +111,18 @@ def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT,
     1. If *flatten* is true and a laser image is present, the page curvature is
        measured on the laser image and applied to the 12 MP image (no
        re-detection on the large image). The laser image is then dropped.
-    2. If *split* is true, the (flattened) image is cut down its vertical centre
-       into a left and a right page, which are treated as separate scans from
-       here on (each gets its own number: left first).
-    3. If *crop* is true, the page is auto-detected on the 12 MP image (or on
+    2. If *cots* is true, the finger cots holding the book open are found by
+       their printed markings and everything outside them (left of the left
+       cot, right of the right cot) is cut away. This comes after flatten (which
+       moves pixels sideways, so positions are measured on its result) and
+       before everything else: the split then uses the centre between the cots
+       instead of the frame centre, and the page detector never sees the cots.
+    3. If *split* is true, the (flattened, trimmed) image is cut down its
+       vertical centre into a left and a right page, which are treated as
+       separate scans from here on (each gets its own number: left first).
+    4. If *crop* is true, the page is auto-detected on the 12 MP image (or on
        each half) and cropped.
-    4. The color *mode* (``color`` / ``grayscale`` / ``bw``) is applied and the
+    5. The color *mode* (``color`` / ``grayscale`` / ``bw``) is applied and the
        result is written as *format* (``jpg`` / ``png`` / ``tiff``) with *dpi*
        metadata.
 
@@ -150,7 +158,7 @@ def save(frames, outdir, base=None, width=DEFAULT_WIDTH, format=DEFAULT_FORMAT,
         for _ in range(2 if split else 1):
             n += 1
             pages.append(os.path.join(outdir, "%s_%0*d.%s" % (base, width, n, ext)))
-        _process(main_f, laser_f, pages, mode, crop, dpi, flatten)
+        _process(main_f, laser_f, pages, mode, crop, dpi, flatten, cots)
         paths.extend(pages)
     return paths
 
@@ -209,12 +217,12 @@ def _norm_dpi(dpi):
 
 
 def _process(main_f, laser_f, pages, mode=DEFAULT_MODE, crop=DEFAULT_CROP,
-             dpi=None, flatten=False):
-    """Run flatten -> split -> crop -> color conversion on *main_f* and write the
+             dpi=None, flatten=False, cots=DEFAULT_COTS):
+    """Run flatten -> cot trim -> split -> crop -> color conversion on *main_f* and write the
     result to *pages* (one path, or two — left, right — to split the image).
 
     *laser_f* (may be ``None``) is only used to measure the flatten and is never
-    written. Flatten and crop failures are swallowed so the scan is never lost;
+    written. Flatten, cot-trim and crop failures are swallowed so the scan is never lost;
     a JPEG with nothing to do is passed through byte for byte.
     """
     split = len(pages) == 2
@@ -225,7 +233,7 @@ def _process(main_f, laser_f, pages, mode=DEFAULT_MODE, crop=DEFAULT_CROP,
     # Fast path: JPEG + color + nothing to process + no DPI metadata is a raw
     # byte pass-through, so we never touch Pillow or the detectors.
     do_flatten = bool(flatten and laser_f is not None)
-    if (not split and not crop and not do_flatten and dpi is None and pil_fmt == "JPEG"
+    if (not split and not crop and not cots and not do_flatten and dpi is None and pil_fmt == "JPEG"
             and mode == DEFAULT_MODE):
         with open(pages[0], "wb") as fh:
             fh.write(main_f.data)
@@ -238,6 +246,11 @@ def _process(main_f, laser_f, pages, mode=DEFAULT_MODE, crop=DEFAULT_CROP,
             scale = _flatten.flatten_scale(Image.open(io.BytesIO(laser_f.data)))
             if scale is not None:
                 img = _flatten.apply_scale(img, scale)
+        except Exception:
+            pass
+    if cots:
+        try:
+            img = _cots.trim_cots(img)
         except Exception:
             pass
     if split:
