@@ -26,6 +26,8 @@ REPAINT_INTERVAL_MS = 33    # ~30 fps cap; the device sends ~2.5 fps in practice
 CROP_OUTLINE_COLOR = QColor(255, 140, 0)    # orange
 CROP_SMOOTHING = 0.5        # EMA weight of the newest detection (1 = no smoothing)
 CROP_MAX_MISSES = 3         # keep the last outline this many failed detections
+CROP_STABLE_TOL = 0.03      # corners may move this fraction of the diagonal and still "agree"
+CROP_STABLE_FRAMES = 2      # agreeing detections required before the outline is shown
 
 
 class PreviewPane(QLabel):
@@ -40,6 +42,7 @@ class PreviewPane(QLabel):
         self._quad = None           # smoothed (4, 2) float quad in source pixels
         self._quad_size = None      # (w, h) of the image the quad refers to
         self._quad_misses = 0
+        self._quad_stable = 0       # consecutive detections that agreed with the last
         self._detect_busy = False
         self._executor = None
         self._quad_done.connect(self._on_quad)
@@ -108,16 +111,28 @@ class PreviewPane(QLabel):
             self._quad_misses += 1
             if self._quad_misses > CROP_MAX_MISSES:
                 self._quad = None
+                self._quad_stable = 0
             return
         self._quad_misses = 0
         new = quad.astype(np.float64)
         if self._quad is not None and self._quad_size == size:
-            new = CROP_SMOOTHING * new + (1 - CROP_SMOOTHING) * self._quad
+            # Corners moved more than the tolerance: not the same page, so
+            # restart the stability count and skip smoothing toward the old one.
+            diag = float(np.hypot(*size))
+            if float(np.abs(new - self._quad).max()) > CROP_STABLE_TOL * diag:
+                self._quad_stable = 0
+            else:
+                self._quad_stable += 1
+                new = CROP_SMOOTHING * new + (1 - CROP_SMOOTHING) * self._quad
+        else:
+            self._quad_stable = 0
         self._quad, self._quad_size = new, size
 
     def _draw_outline(self, painter, pixmap, image_size):
         if self._quad is None or self._quad_size is None:
             return
+        if self._quad_stable < CROP_STABLE_FRAMES:
+            return      # not yet confirmed by consecutive agreeing detections
         sx = pixmap.width() / float(self._quad_size[0])
         sy = pixmap.height() / float(self._quad_size[1])
         poly = QPolygonF([QPointF(x * sx, y * sy) for x, y in self._quad])

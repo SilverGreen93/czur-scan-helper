@@ -74,6 +74,11 @@ MERGE_DIST_FRAC = 0.02
 # the final quad, so the page edge itself is never shaved off.
 SAFETY_MARGIN_FRAC = 0.003
 
+# A candidate page outline must be brighter just inside than just outside by at
+# least this many gray levels (0-255, work scale). Real pages measure 50+, an
+# empty desk with glare ~0-3.
+MIN_BOUNDARY_STEP = 12.0
+
 # Full-resolution refinement of the coarse quad (see _refine_quad): the window
 # searched around the quad, the smallest area (vs. the coarse quad) a refined
 # result may have, and the final outward margin in full-resolution pixels.
@@ -100,9 +105,13 @@ def detect_page_quad(img, min_frac: float = MIN_PAGE_FRAC) -> Optional[np.ndarra
     hull = None
     for finder in (_page_hull_edges, _page_hull_otsu):
         cand = finder(small)
-        if cand is not None and min_frac * frame <= cv2.contourArea(cand) <= MAX_PAGE_FRAC * frame:
-            hull = cand
-            break
+        if cand is None or not (min_frac * frame <= cv2.contourArea(cand) <= MAX_PAGE_FRAC * frame):
+            continue
+        step = _boundary_step(small, cand)
+        if step is not None and step < MIN_BOUNDARY_STEP:
+            continue    # soft glare / lighting gradient, not a page edge
+        hull = cand
+        break
     if hull is None:
         return None
 
@@ -148,6 +157,31 @@ def _refine_quad(gray: np.ndarray, quad: np.ndarray) -> np.ndarray:
         return quad
     refined = _enclosing_quad(hull.reshape(-1, 2).astype(np.float64), REFINE_MARGIN_PX)
     return refined + [x0, y0]
+
+
+def _boundary_step(gray: np.ndarray, hull: np.ndarray, band: int = 5) -> Optional[float]:
+    """Mean brightness just inside the *hull* minus just outside it.
+
+    A real page edge is a sharp step (tens of gray levels); an empty desk with
+    a glare gradient, which Otsu happily splits into a "bright blob", has
+    almost none. Parts of the boundary on the frame border have no outside and
+    are ignored; ``None`` is returned when too little boundary remains to judge.
+    """
+    h, w = gray.shape[:2]
+    blur = cv2.GaussianBlur(gray, (5, 5), 0)
+    mask = np.zeros((h, w), np.uint8)
+    cv2.fillPoly(mask, [hull.reshape(-1, 2).astype(np.int32)], 255)
+    k = cv2.getStructuringElement(cv2.MORPH_RECT, (2 * band + 1, 2 * band + 1))
+    ring_in = cv2.subtract(mask, cv2.erode(mask, k)) > 0
+    ring_out = cv2.subtract(cv2.dilate(mask, k), mask) > 0
+    border = np.zeros((h, w), bool)
+    border[:band + 1] = border[-band - 1:] = True
+    border[:, :band + 1] = border[:, -band - 1:] = True
+    ring_in &= ~border
+    ring_out &= ~border
+    if ring_in.sum() < 50 or ring_out.sum() < 50:
+        return None
+    return float(blur[ring_in].mean() - blur[ring_out].mean())
 
 
 def _page_hull_edges(gray: np.ndarray) -> Optional[np.ndarray]:
@@ -206,18 +240,25 @@ def _enclosing_quad(hull: np.ndarray, margin: float = 0.0) -> np.ndarray:
     then shifted outward, parallel to itself, to the farthest hull point beyond
     it plus *margin*, and the corners are recomputed from the shifted sides.
     """
-    quad = None
-    peri = cv2.arcLength(hull.astype(np.float32), True)
+    hull32 = hull.astype(np.float32)
+    candidates = [cv2.boxPoints(cv2.minAreaRect(hull32)).astype(np.float64)]
+    peri = cv2.arcLength(hull32, True)
     for eps in (0.02, 0.03, 0.05, 0.08, 0.12):
-        approx = cv2.approxPolyDP(hull.astype(np.float32), eps * peri, True).reshape(-1, 2)
+        approx = cv2.approxPolyDP(hull32, eps * peri, True).reshape(-1, 2)
         if len(approx) == 4:
-            quad = approx.astype(np.float64)
+            candidates.append(approx.astype(np.float64))
             break
         if len(approx) < 4:
             break
-    if quad is None:
-        quad = cv2.boxPoints(cv2.minAreaRect(hull.astype(np.float32))).astype(np.float64)
+    # Keep whichever fit, once grown to contain the hull, encloses the least
+    # area: a polygon approximation of an irregular hull can be a diamond whose
+    # grown sides balloon far beyond the page.
+    fitted = [_grow_quad(q, hull, margin) for q in candidates]
+    return min(fitted, key=lambda q: cv2.contourArea(q.astype(np.float32)))
 
+
+def _grow_quad(quad: np.ndarray, hull: np.ndarray, margin: float) -> np.ndarray:
+    """Shift each side of *quad* outward until the *hull* is inside it (plus *margin*)."""
     # Make the winding consistent so "outward" is well defined.
     center = quad.mean(axis=0)
     order = np.argsort(np.arctan2(quad[:, 1] - center[1], quad[:, 0] - center[0]))
