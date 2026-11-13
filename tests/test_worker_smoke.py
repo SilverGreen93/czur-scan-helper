@@ -40,8 +40,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PySide6.QtCore import QEventLoop, QObject, QThread  # noqa: E402
-from PySide6.QtWidgets import QApplication                # noqa: E402
+from PyQt6.QtCore import QEventLoop, QObject, QThread  # noqa: E402
+from PyQt6.QtWidgets import QApplication                # noqa: E402
 
 import usb1                                          # noqa: E402
 
@@ -112,7 +112,7 @@ def wire(worker, c):
 
 
 def spin(app, ms=50):
-    app.processEvents(QEventLoop.AllEvents, ms)
+    app.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, ms)
 
 
 def wait_for(app, c, what, timeout, predicate):

@@ -15,9 +15,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QPointF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF
-from PySide6.QtWidgets import QLabel
+from PyQt6.QtCore import QPointF, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF
+from PyQt6.QtWidgets import QLabel
 
 from czur.cots import find_cot_span
 from czur.crop import detect_page_quad
@@ -36,7 +36,7 @@ class PreviewPane(QLabel):
     """Shows the latest preview frame, coalesced to at most one repaint per
     :data:`REPAINT_INTERVAL_MS`."""
 
-    _quad_done = Signal(object)     # (quad | None, (w, h), cot span) from the detector thread
+    _quad_done = pyqtSignal(object)     # (quad | None, (w, h), cot span) from the detector thread
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -52,7 +52,7 @@ class PreviewPane(QLabel):
         self._detect_busy = False
         self._executor = None
         self._quad_done.connect(self._on_quad)
-        self.setAlignment(Qt.AlignCenter)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setMinimumSize(480, 360)
         self.setStyleSheet(
             "QLabel { background: #181a1e; color: #969ba5; font-size: 14px; }"
@@ -167,7 +167,7 @@ class PreviewPane(QLabel):
         sy = pixmap.height() / float(self._quad_size[1])
         poly = QPolygonF([QPointF(x * sx, y * sy) for x, y in self._quad])
         painter.setPen(QPen(CROP_OUTLINE_COLOR, 2))
-        painter.setBrush(Qt.NoBrush)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPolygon(poly)
 
     def _split_x(self, pixmap):
@@ -183,7 +183,7 @@ class PreviewPane(QLabel):
         if self._span is None or not self._span_size:
             return
         pen = QPen(COT_CUT_COLOR, 2)
-        pen.setStyle(Qt.DashLine)
+        pen.setStyle(Qt.PenStyle.DashLine)
         painter.setPen(pen)
         for x in self._span:
             if x is not None:
@@ -215,7 +215,8 @@ class PreviewPane(QLabel):
         if target.width() <= 0 or target.height() <= 0:
             return pixmap
         return pixmap.scaled(
-            target, Qt.KeepAspectRatio, Qt.SmoothTransformation
+            target, Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation
         )
 
     def _paint_latest(self):
@@ -233,14 +234,14 @@ class PreviewPane(QLabel):
         if (self._split_line or (self._crop_outline and self._quad is not None)
                 or (self._cots and self._span is not None)):
             painter = QPainter(pixmap)
-            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             if self._cots:
                 self._draw_cot_cuts(painter, pixmap)
             if self._crop_outline:
                 self._draw_outline(painter, pixmap, image.size())
             if self._split_line:
                 pen = QPen(QColor(255, 64, 64), 2)
-                pen.setStyle(Qt.DashLine)
+                pen.setStyle(Qt.PenStyle.DashLine)
                 painter.setPen(pen)
                 x = self._split_x(pixmap)
                 painter.drawLine(x, 0, x, pixmap.height())

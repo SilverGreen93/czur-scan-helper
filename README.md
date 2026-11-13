@@ -1,6 +1,6 @@
 # CZUR Scan Helper
 
-This is a Python application built using PySide6 GUI to enable the CZUR Aura Pro scanner to be used on any operating system.
+This is a Python application built using PyQt6 GUI to enable the CZUR Aura Pro scanner to be used on any operating system.
 
 The original software only supports Windows and MacOS, with Linux support available only for the high-end scanner models. So I reversed engineer the scanner protocol and written this Python application that works on any OS without relying on proprietary software.
 

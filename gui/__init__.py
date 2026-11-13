@@ -1,1 +1,1 @@
-"""CZUR Scan Helper — GUI (PySide6)."""
+"""CZUR Scan Helper — GUI (PyQt6)."""

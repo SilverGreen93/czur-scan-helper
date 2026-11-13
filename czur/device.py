@@ -1,7 +1,7 @@
 """
 czur.device - raw-USB driver for the CZUR Aura Pro book scanner.
 
-The Qt-free core of the app: no PySide imports, no printing, no blocking
+The Qt-free core of the app: no Qt imports, no printing, no blocking
 scan logic. It owns the libusb context, the UVC / vendor protocol, and
 isochronous frame reassembly. Completed frames and stream counters are
 delivered through callbacks, so this module stays unit-testable on its own.

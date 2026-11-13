@@ -42,7 +42,7 @@ from __future__ import annotations
 import queue
 import time
 
-from PySide6.QtCore import QThread, Signal
+from PyQt6.QtCore import QThread, pyqtSignal
 
 from .device import PID, VID, Scanner
 
@@ -63,13 +63,13 @@ ERROR = "error"
 
 class ScannerWorker(QThread):
     # -- signals (worker -> GUI, queued to the GUI thread) -----------------
-    preview_ready = Signal(object)   # Frame: a new preview frame
-    stills_ready = Signal(list)      # list[Frame]: a batch of stills arrived
-    stats = Signal(dict)             # {"packets", "bytes", "sti_packets", "errors"}
-    state_changed = Signal(str)      # stopped | previewing | scanning | error
-    identity = Signal(dict)          # {"model", "firmware", "serial"}
-    log = Signal(str)                # informational line
-    error = Signal(str)              # error line (device not found, ...)
+    preview_ready = pyqtSignal(object)   # Frame: a new preview frame
+    stills_ready = pyqtSignal(list)      # list[Frame]: a batch of stills arrived
+    stats = pyqtSignal(dict)             # {"packets", "bytes", "sti_packets", "errors"}
+    state_changed = pyqtSignal(str)      # stopped | previewing | scanning | error
+    identity = pyqtSignal(dict)          # {"model", "firmware", "serial"}
+    log = pyqtSignal(str)                # informational line
+    error = pyqtSignal(str)              # error line (device not found, ...)
 
     def __init__(self, parent=None, vid=VID, pid=PID):
         super().__init__(parent)

@@ -19,8 +19,8 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import (
+from PyQt6.QtCore import QSettings
+from PyQt6.QtWidgets import (
     QCheckBox,
     QDialog,
     QDialogButtonBox,
@@ -181,7 +181,8 @@ class SettingsDialog(QDialog):
         form.addRow("Debug:", self.chk_debug)
         form.addRow("", self.lbl_debug)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
+                                   | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
 

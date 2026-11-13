@@ -5,15 +5,18 @@ existing `czur.py` raw-USB (libusb) driver.
 
 - **Date:** 2026-10-15
 - **Target platforms:** Windows + Linux (macOS out of scope for now)
-- **Toolkit:** PySide6 (Qt for Python)
+- **Toolkit:** PyQt6 (Python bindings for Qt 6)
 - **Features in scope:** live preview, scan + save stills, foot-pedal mode, settings panel
 - **Out of scope (v1):** multi-scan / batch (trivial to add later), macOS
 
 ---
 
-## 1. Why PySide6
+## 1. Why PyQt6
 
-PySide6 is the best-fit Python GUI toolkit for a **full-featured native** desktop app that
+> Originally planned on PySide6; the app was later ported to PyQt6 (same Qt 6 API, signals are
+> `pyqtSignal` and all enum members are fully scoped, e.g. `Qt.ItemDataRole.UserRole`).
+
+PyQt6 is the best-fit Python GUI toolkit for a **full-featured native** desktop app that
 must run on Windows and Linux (and could extend to macOS later): a real modern cross-platform
 widget toolkit, native file dialogs, and solid theming/DPI handling. Tkinter would work but is
 dated and a poor fit for "full-featured"; a web-based UI adds a bridge layer without solving any
@@ -91,7 +94,7 @@ czur-scan-helper/
     preview.py     # preview pane (QLabel scaled for v1; QGraphicsView upgrade)
     settings.py    # SettingsDialog + QSettings persistence
   main.py          # QApplication entry; shows MainWindow
-  requirements.txt # PySide6, libusb1
+  requirements.txt # PyQt6, libusb1
 ```
 
 **What moves where:**

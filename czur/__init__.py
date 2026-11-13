@@ -7,7 +7,7 @@ layer stays Qt-free and testable:
     czur.worker    ScannerWorker (QThread): owns the device and pumps it
     czur.output    still-saving helpers
 
-``czur.device`` imports no Qt at all; ``czur.worker`` requires PySide6.
+``czur.device`` imports no Qt at all; ``czur.worker`` requires PyQt6.
 """
 
 from .device import Frame, PID, Scanner, VID

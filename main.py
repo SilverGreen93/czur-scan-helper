@@ -10,7 +10,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from PySide6.QtWidgets import QApplication        # noqa: E402
+from PyQt6.QtWidgets import QApplication        # noqa: E402
 
 from gui.main_window import MainWindow            # noqa: E402
 

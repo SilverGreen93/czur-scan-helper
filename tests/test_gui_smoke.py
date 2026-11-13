@@ -29,8 +29,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PySide6.QtCore import QEventLoop, Qt             # noqa: E402
-from PySide6.QtWidgets import QApplication             # noqa: E402
+from PyQt6.QtCore import QEventLoop, Qt             # noqa: E402
+from PyQt6.QtWidgets import QApplication             # noqa: E402
 
 from czur.device import PID, VID                       # noqa: E402
 from gui.main_window import MainWindow                 # noqa: E402
@@ -49,7 +49,7 @@ def device_present(vid=VID, pid=PID):
 
 
 def spin(app, ms=50):
-    app.processEvents(QEventLoop.AllEvents, ms)
+    app.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, ms)
 
 
 def wait_for(app, what, timeout, predicate):
@@ -117,7 +117,7 @@ def test_gui_smoke():
         print("ok  session dir: %s" % os.path.basename(sess))
         print("ok  saved %d still(s) to disk, %d in panel: %s" % (len(saved), len(mains), saved))
         item = win.thumbs.item(win.thumbs.count() - 1)
-        path = item.data(Qt.UserRole)
+        path = item.data(Qt.ItemDataRole.UserRole)
         assert path and os.path.exists(path), "thumbnail lacks a valid saved path"
         print("ok  thumbnail carries the saved path: %s" % path)
 

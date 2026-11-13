@@ -23,10 +23,10 @@ from __future__ import annotations
 import os
 import time
 
-from PySide6.QtCore import QBuffer, QIODevice, QSize, Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
-from PySide6.QtGui import QAction, QIcon, QImage, QImageReader, QPixmap
-from PySide6.QtWidgets import (
+from PyQt6.QtCore import QBuffer, QIODevice, QSize, Qt, QUrl
+from PyQt6.QtGui import QDesktopServices, QKeySequence, QShortcut
+from PyQt6.QtGui import QAction, QIcon, QImage, QImageReader, QPixmap
+from PyQt6.QtWidgets import (
     QCheckBox,
     QDialog,
     QHBoxLayout,
@@ -134,10 +134,10 @@ class MainWindow(QMainWindow):
         # IconMode's flow layout mis-positions icons when the item width is
         # stylesheet-forced, pushing the thumbnail outside the visible band.
         self.thumbs = QListWidget()
-        self.thumbs.setViewMode(QListWidget.ListMode)
+        self.thumbs.setViewMode(QListWidget.ViewMode.ListMode)
         self.thumbs.setToolTip("Double-click: open in image viewer")
-        self.thumbs.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.thumbs.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.thumbs.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.thumbs.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.thumbs.setStyleSheet("QListWidget { font-size: 12px; }")
         self.thumbs.setItemDelegate(_ThumbnailDelegate(self.thumbs))
         self.thumbs.itemDoubleClicked.connect(self._on_thumb_activated)
@@ -214,7 +214,7 @@ class MainWindow(QMainWindow):
         self.worker.error.connect(self._on_error)
 
         # Space = Scan. Only fires while the Scan button is enabled (previewing).
-        self.scn_scan = QShortcut(QKeySequence(Qt.Key_Space), self)
+        self.scn_scan = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
         self.scn_scan.setContext(Qt.ShortcutContext.WindowShortcut)
         self.scn_scan.activated.connect(self._on_scan_shortcut)
 
@@ -247,7 +247,7 @@ class MainWindow(QMainWindow):
 
     def _on_settings(self):
         dlg = SettingsDialog(self.settings, self)
-        if dlg.exec() == QDialog.Accepted:
+        if dlg.exec() == QDialog.DialogCode.Accepted:
             self._sync_mode_radio()
             # A session in progress keeps its original directory; only the next
             # session (and the "Open folder" target) reflect the new settings.
@@ -305,7 +305,7 @@ class MainWindow(QMainWindow):
     # -- thumbnails ---------------------------------------------------------------
 
     def _on_thumb_activated(self, item: QListWidgetItem):
-        path = item.data(Qt.UserRole)
+        path = item.data(Qt.ItemDataRole.UserRole)
         if path:
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
@@ -326,7 +326,7 @@ class MainWindow(QMainWindow):
     def _delete_thumbnail(self, item: QListWidgetItem):
         """Delete a captured still: remove the main file + its paired laser file
         from disk, then drop the list entry."""
-        path = item.data(Qt.UserRole)
+        path = item.data(Qt.ItemDataRole.UserRole)
         name = os.path.basename(path or item.text())
         laser = _paired_laser_path(path)
         note = " (plus its laser image, %s)" % os.path.basename(laser) if laser else ""
@@ -334,9 +334,10 @@ class MainWindow(QMainWindow):
         reply = QMessageBox.question(
             self, "Delete scan",
             "Delete %s%s?\nThe %s will be permanently removed." % (name, note, files),
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         )
-        if reply != QMessageBox.Yes:
+        if reply != QMessageBox.StandardButton.Yes:
             return
         for p in (path, laser):
             if p and os.path.exists(p):
@@ -354,7 +355,7 @@ class MainWindow(QMainWindow):
         Rewrites the file on disk and refreshes the panel thumbnail so the
         preview matches the saved image.
         """
-        path = item.data(Qt.UserRole)
+        path = item.data(Qt.ItemDataRole.UserRole)
         if not path:
             return
         direction = "clockwise" if clockwise else "counter-clockwise"
@@ -373,9 +374,10 @@ class MainWindow(QMainWindow):
 
     def _add_thumbnail(self, frame, path: str):
         item = QListWidgetItem(os.path.basename(path))
-        # The delegate reads the path from Qt.UserRole and draws the thumbnail
-        # itself (proportionally scaled, centered), so no explicit QIcon needed.
-        item.setData(Qt.UserRole, path)
+        # The delegate reads the path from Qt.ItemDataRole.UserRole and draws
+        # the thumbnail itself (proportionally scaled, centered), so no
+        # explicit QIcon is needed.
+        item.setData(Qt.ItemDataRole.UserRole, path)
         item.setToolTip(path)
         self.thumbs.addItem(item)
         # Ensure the freshly added item is visible.
@@ -508,7 +510,7 @@ def _wrap(text: str, fm, width: int, max_lines: int = 2) -> list:
         lines.append(rest[:n])
         rest = rest[n:]
     if rest:
-        lines[-1] = fm.elidedText(lines[-1] + rest, Qt.ElideMiddle, width)
+        lines[-1] = fm.elidedText(lines[-1] + rest, Qt.TextElideMode.ElideMiddle, width)
     return lines or [""]
 
 
@@ -523,7 +525,8 @@ def _decode_image(path: str, target: QSize) -> QImage:
     image = reader.read()
     if not image.isNull():
         return image
-    return QImage(path).scaled(target, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    return QImage(path).scaled(target, Qt.AspectRatioMode.KeepAspectRatio,
+                               Qt.TransformationMode.SmoothTransformation)
 
 
 def _fit_icon(path: str, box: QSize) -> QPixmap | None:
@@ -536,12 +539,13 @@ def _fit_icon(path: str, box: QSize) -> QPixmap | None:
     reader = QImageReader(path)
     reader.setAutoTransform(True)
     size = reader.size()
-    if size.isValid():
-        reader.setScaledSize(size.scaled(box, Qt.KeepAspectRatio))
+    if size.isValid() and not size.isEmpty():
+        reader.setScaledSize(size.scaled(box, Qt.AspectRatioMode.KeepAspectRatio))
     image = reader.read()
     if image.isNull():
         return None
-    return QPixmap.fromImage(image.scaled(box, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+    return QPixmap.fromImage(image.scaled(box, Qt.AspectRatioMode.KeepAspectRatio,
+                                          Qt.TransformationMode.SmoothTransformation))
 
 
 class _ThumbnailDelegate(QStyledItemDelegate):
@@ -570,8 +574,8 @@ class _ThumbnailDelegate(QStyledItemDelegate):
     def _layout(self, option, index):
         """Return ``(pixmap, text_lines, line_height)`` for *index*."""
         fm = option.fontMetrics
-        lines = _wrap(str(index.data(Qt.DisplayRole) or ""), fm, THUMB_W)
-        return self._pixmap(index.data(Qt.UserRole)), lines, fm.lineSpacing()
+        lines = _wrap(str(index.data(Qt.ItemDataRole.DisplayRole) or ""), fm, THUMB_W)
+        return self._pixmap(index.data(Qt.ItemDataRole.UserRole)), lines, fm.lineSpacing()
 
     def sizeHint(self, option, index):
         pm, lines, lh = self._layout(option, index)
@@ -579,7 +583,7 @@ class _ThumbnailDelegate(QStyledItemDelegate):
         return QSize(THUMB_W, self.PAD + icon_h + 2 + len(lines) * lh + self.PAD)
 
     def paint(self, painter, option, index):
-        from PySide6.QtWidgets import QStyle
+        from PyQt6.QtWidgets import QStyle
         painter.save()
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         if selected:
@@ -602,7 +606,8 @@ class _ThumbnailDelegate(QStyledItemDelegate):
         # drawText wants a rect: top-anchored, centered, one line per row.
         y += icon_h + 2
         for line in lines:
-            painter.drawText(r.left(), y, r.width(), lh, Qt.AlignHCenter | Qt.AlignTop, line)
+            painter.drawText(r.left(), y, r.width(), lh,
+                             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, line)
             y += lh
         painter.restore()
 
@@ -616,11 +621,11 @@ def _decode_jpeg(data: bytes, target: QSize) -> QImage:
     """
     buffer = QBuffer()
     buffer.setData(data)
-    buffer.open(QIODevice.ReadOnly)
+    buffer.open(QIODevice.OpenModeFlag.ReadOnly)
     reader = QImageReader(buffer)
     reader.setScaledSize(target)
     image = reader.read()
     if not image.isNull():
         return image
-    return QImage.fromData(data).scaled(target, Qt.KeepAspectRatio,
-                                        Qt.SmoothTransformation)
+    return QImage.fromData(data).scaled(target, Qt.AspectRatioMode.KeepAspectRatio,
+                                        Qt.TransformationMode.SmoothTransformation)
