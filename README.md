@@ -9,7 +9,8 @@ The protocol is described here: [PROTOCOL.md](PROTOCOL.md). The protocol might b
 ## Key advantages
 
 - Works natively on Linux (or any other OS: Windows, MacOS) without the need of any proprietary software or drivers.
-- No microphone access. CZUR software can't spy on you. The Aura Pro scanner has a built-in microphone. This Python application ignores it completely.
+- No microphone access. CZUR software can't listen to you. The Aura Pro scanner has a built-in microphone. This Python application ignores it completely.
+- Does not require registration or entering of serial number.
 
 ## Features
 
@@ -20,11 +21,8 @@ The protocol is described here: [PROTOCOL.md](PROTOCOL.md). The protocol might b
 - Session stills list
 - Laser
 - Pedal trigger
-
-### Not yet implemented
-
 - Auto-cropping of single page
 - Auto-cropping of double page
 - Auto-straightening with laser
-- Auto-masking the finger cots
+- Auto-cropping with finger cots
 - Packaging for release
