@@ -18,7 +18,6 @@ from gui.main_window import MainWindow            # noqa: E402
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("CZUR Scan Helper")
-    app.setOrganizationName("czur-scan-helper")   # QSettings scope (Phase 2)
     window = MainWindow()
     window.show()
     return app.exec()
