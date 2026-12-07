@@ -132,18 +132,17 @@ class SettingsDialog(QDialog):
         self.edt_dpi = QLineEdit(str(settings.dpi))
         self.lbl_dpi = QLabel(
             "Resolution (DPI) written into the main (12 MP) image metadata. "
-            "The laser image is a byproduct and carries no DPI."
         )
         self.lbl_dpi.setWordWrap(True)
 
         # -- save file type (main image only; the laser image is always JPG) --
-        self.rb_jpg = QRadioButton("JPG")
+        self.rb_jpg = QRadioButton("JPG (native)")
         self.rb_png = QRadioButton("PNG")
         self.rb_tiff = QRadioButton("TIFF")
         for rb, fmt in ((self.rb_jpg, "jpg"), (self.rb_png, "png"), (self.rb_tiff, "tiff")):
             rb.setChecked((settings.format or DEFAULT_FORMAT) == fmt)
         self.lbl_format = QLabel(
-            "File type of the main (12 MP) image. The laser image is dropped after processing."
+            "File type of the main (12 MP) image."
         )
         self.lbl_format.setWordWrap(True)
 
