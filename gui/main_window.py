@@ -3,15 +3,14 @@ gui.main_window — the CZUR Scan Helper main window.
 
 Layout (per GUI_PLAN.md §5):
 
-    ┌──────────────────────────────────────────────────────────────┐
-    │ [Start/Stop preview] [Scan] [Pedal mode]  [Set clock] [Open folder] │
-    ├───────────────────────────────────────────────┬──────────────┤
-    │                                               │  session     │
-    │                   preview pane                │  stills      │
-    │                                               │  (thumbs)    │
-    ├───────────────────────────────────────────────┴──────────────┤
-    │ device · state · stats                          last message │
-    └──────────────────────────────────────────────────────────────┘
+    ┌───────────────────────────────────────────────┬──────────────┐
+    │  color mode · page              │  session   │
+    │                    preview pane │  stills    │
+    │                                  │  (thumbs)  │
+    │  [▶ / ✕ / ↻]       [ scan ]     │ [ folder ] │
+    ├──────────────────────────────────┴───────────┤
+    │ device · state · stats          last message │
+    └──────────────────────────────────────────────┘
 
 Threading: this class lives on the GUI thread and talks to the scanner only
 through ``ScannerWorker`` — commands out (buttons), signals in (status bar,
@@ -20,15 +19,18 @@ preview pane, thumbnails). It never touches libusb.
 
 from __future__ import annotations
 
+import math
 import os
 import time
 
-from PyQt6.QtCore import QBuffer, QIODevice, QSize, Qt, QUrl
-from PyQt6.QtGui import QDesktopServices, QKeySequence, QShortcut
-from PyQt6.QtGui import QAction, QIcon, QImage, QImageReader, QPixmap
+from PyQt6.QtCore import QBuffer, QEvent, QIODevice, QPointF, QRectF, QSize, Qt, QUrl
+from PyQt6.QtGui import QBrush, QColor, QDesktopServices, QKeySequence, QShortcut
+from PyQt6.QtGui import QAction, QIcon, QImage, QImageReader, QPainter, QPainterPath, QPalette, QPen, QPixmap
+from PyQt6.QtGui import QPolygonF
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDialog,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -65,6 +67,27 @@ _STATE_TEXT = {
     ERROR: "Error",
 }
 
+# Shared stylesheet for the square icon buttons (preview, scan, folder). The
+# accent is taken from the active palette (Highlight — the colour the native
+# style uses for buttons/checkmarks, e.g. the Windows accent green), so the
+# buttons follow the system theme automatically.
+def _icon_button_qss(accent: QColor, disabled: QColor) -> str:
+    return """
+        QPushButton {
+            border: none;
+            border-radius: 14px;
+            background: %(accent)s;
+        }
+        QPushButton:hover { background: %(hover)s; }
+        QPushButton:pressed { background: %(pressed)s; }
+        QPushButton:disabled { background: %(disabled)s; }
+    """ % {
+        "accent": accent.name(),
+        "hover": accent.lighter(115).name(),
+        "pressed": accent.darker(115).name(),
+        "disabled": disabled.name(),
+    }
+
 
 class MainWindow(QMainWindow):
     def __init__(self, outdir: str = DEFAULT_OUTDIR, parent=None,
@@ -83,9 +106,27 @@ class MainWindow(QMainWindow):
         self.worker = ScannerWorker(vid=vid, pid=pid)
 
         # -- widgets ------------------------------------------------------------
-        self.btn_preview = QPushButton("Start preview")
-        self.btn_scan = QPushButton("Scan")
-        self.btn_folder = QPushButton("Open folder")
+        # Square icon buttons: preview play/stop/retry (bottom of the options
+        # pane), scan (below the preview), open folder (below the session
+        # stills). Glyphs are drawn at runtime — see the _make_*_icon helpers,
+        # no icon assets needed.
+        self._icons = {
+            "play": _make_play_icon(),
+            "stop": _make_stop_icon(),
+            "refresh": _make_refresh_icon(),
+        }
+        self.btn_preview = QPushButton()
+        self.btn_scan = QPushButton()
+        self.btn_scan.setIcon(_make_scan_icon())
+        self.btn_scan.setToolTip("Scan (Space)")
+        self.btn_folder = QPushButton()
+        self.btn_folder.setIcon(_make_folder_icon())
+        self.btn_folder.setToolTip("Open folder")
+        for btn in (self.btn_preview, self.btn_scan, self.btn_folder):
+            btn.setIconSize(QSize(26, 26))
+            btn.setFixedSize(56, 56)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._apply_icon_button_colors()
 
         self.preview = PreviewPane()
 
@@ -144,13 +185,9 @@ class MainWindow(QMainWindow):
         self.thumbs.customContextMenuRequested.connect(self._on_thumb_menu)
 
         # -- layout -------------------------------------------------------------
-        controls = QHBoxLayout()
-        controls.addWidget(self.btn_preview)
-        controls.addWidget(self.btn_scan)
-        controls.addSpacing(16)
-        controls.addWidget(self.btn_folder)
-        controls.addStretch(1)
-
+        # Two grid rows: the three panes on top, and one bottom row holding the
+        # three icon buttons (preview / scan / folder) — each centred under its
+        # column, so all three always sit on exactly the same line.
         mode_widget = QWidget()
         mode = QVBoxLayout(mode_widget)
         mode.setContentsMargins(8, 8, 8, 8)
@@ -164,25 +201,35 @@ class MainWindow(QMainWindow):
         mode.addWidget(self.chk_cots)
         mode.addWidget(self.chk_crop)
         mode.addWidget(self.chk_split)
-        mode.addSpacing(8)
         mode.addStretch(1)
         mode_widget.setFixedWidth(180)
-
-        center = QHBoxLayout()
-        center.addWidget(mode_widget)
-        center.addWidget(self.preview, stretch=1)
 
         side_widget = QWidget()
         side = QVBoxLayout(side_widget)
         side.addWidget(QLabel("Session stills"))
         side.addWidget(self.thumbs, stretch=1)
         side_widget.setFixedWidth(THUMB_W + 48)
-        center.addWidget(side_widget)
+
+        def centered(btn: QWidget) -> QHBoxLayout:
+            """A row that centres *btn* horizontally within its column."""
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 8, 0, 0)
+            row.addStretch(1)
+            row.addWidget(btn)
+            row.addStretch(1)
+            return row
 
         central = QWidget()
-        layout = QVBoxLayout(central)
-        layout.addLayout(controls)
-        layout.addLayout(center, stretch=1)
+        grid = QGridLayout(central)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.addWidget(mode_widget, 0, 0)
+        grid.addWidget(self.preview, 0, 1)
+        grid.addWidget(side_widget, 0, 2)
+        grid.addLayout(centered(self.btn_preview), 1, 0)
+        grid.addLayout(centered(self.btn_scan), 1, 1)
+        grid.addLayout(centered(self.btn_folder), 1, 2)
+        grid.setColumnStretch(1, 1)   # the preview column takes the extra space
+        grid.setRowStretch(0, 1)      # the panes row takes the extra height
         self.setCentralWidget(central)
 
         # -- menu bar -----------------------------------------------------------
@@ -226,6 +273,21 @@ class MainWindow(QMainWindow):
         self.worker.start()
 
     # -- control actions (GUI thread) ------------------------------------------
+
+    def _apply_icon_button_colors(self):
+        """Tint the icon buttons from the active palette (Highlight = the
+        Windows accent / system theme colour), never a hard-coded one. Re-run
+        on palette changes so the buttons follow theme switches live."""
+        pal = self.palette()
+        qss = _icon_button_qss(pal.color(QPalette.ColorRole.Highlight),
+                               pal.color(QPalette.ColorRole.Button))
+        for btn in (self.btn_preview, self.btn_scan, self.btn_folder):
+            btn.setStyleSheet(qss)
+
+    def changeEvent(self, event):
+        if event.type() == QEvent.Type.PaletteChange:
+            self._apply_icon_button_colors()
+        super().changeEvent(event)
 
     def _on_preview_clicked(self):
         if self.worker.scanner.streaming:
@@ -399,16 +461,21 @@ class MainWindow(QMainWindow):
             self.preview.clear()
 
     def _apply_state(self, state: str):
+        # The preview button is icon-only: the glyph (and tooltip) follows the
+        # state — play to start, X to stop, refresh arrow to retry.
         if state == STOPPED:
-            self.btn_preview.setText("Start preview")
+            self.btn_preview.setIcon(self._icons["play"])
+            self.btn_preview.setToolTip("Start preview")
             self.btn_preview.setEnabled(True)
             self.btn_scan.setEnabled(False)
         elif state in (PREVIEWING, SCANNING):
-            self.btn_preview.setText("Stop preview")
+            self.btn_preview.setIcon(self._icons["stop"])
+            self.btn_preview.setToolTip("Stop preview")
             self.btn_preview.setEnabled(True)
             self.btn_scan.setEnabled(state == PREVIEWING)
         elif state == ERROR:
-            self.btn_preview.setText("Retry")
+            self.btn_preview.setIcon(self._icons["refresh"])
+            self.btn_preview.setToolTip("Retry connection")
             self.btn_preview.setEnabled(True)
             self.btn_scan.setEnabled(False)
 
@@ -489,6 +556,162 @@ def _paired_laser_path(path: str) -> str:
     if not ext.lower() or stem.endswith("L"):
         return ""
     return os.path.join(directory, "%sL.jpg" % stem)
+
+
+def _make_scan_icon(size: int = 64, color: str = "white") -> QIcon:
+    """Draw the scan glyph as an overhead document camera (the desk-stand
+    scanner's hardware): a stand with a horizontal arm, a camera head looking
+    down at a sheet of paper, dashed beam lines onto the page.
+
+    Rendered at runtime with QPainter so the app needs no icon assets; the
+    pixmap is transparent, sized *size* px, and drawn in *color*.
+    """
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    col = QColor(color)
+    u = size / 64.0                      # draw in 64-unit coordinates
+    w = max(2.0, size // 16)
+    pen = QPen(col)
+    pen.setWidthF(w)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    # stand (vertical mast) + horizontal arm reaching over the paper
+    p.drawLine(QPointF(9 * u, 6 * u), QPointF(9 * u, 58 * u))
+    p.drawLine(QPointF(9 * u, 10 * u), QPointF(54 * u, 10 * u))
+    # camera head hanging from the arm, lens pointing down
+    p.drawRoundedRect(QRectF(32 * u, 10 * u, 13 * u, 9 * u), 2 * u, 2 * u)
+    p.setBrush(QBrush(col))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.drawEllipse(QPointF(38.5 * u, 22 * u), 1.8 * u, 1.8 * u)   # lens
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    # dashed beam fanning from the lens out to the page corners
+    thin = QPen(col)
+    thin.setWidthF(w * 0.55)
+    thin.setCapStyle(Qt.PenCapStyle.RoundCap)
+    thin.setStyle(Qt.PenStyle.DashLine)
+    p.setPen(thin)
+    p.drawLine(QPointF(37 * u, 25 * u), QPointF(23 * u, 43 * u))
+    p.drawLine(QPointF(40 * u, 25 * u), QPointF(48 * u, 43 * u))
+    # the paper, with a couple of text lines
+    p.setPen(pen)
+    p.drawRoundedRect(QRectF(19 * u, 44 * u, 33 * u, 14 * u), 1.5 * u, 1.5 * u)
+    p.setPen(thin)
+    p.drawLine(QPointF(23 * u, 49 * u), QPointF(48 * u, 49 * u))
+    p.drawLine(QPointF(23 * u, 53 * u), QPointF(38 * u, 53 * u))
+    p.end()
+    return QIcon(pm)
+
+
+def _make_folder_icon(size: int = 64, color: str = "white") -> QIcon:
+    """Draw a folder glyph (tabbed folder outline) as an icon.
+
+    Same style as :func:`_make_scan_icon`: rendered at runtime with QPainter,
+    transparent background, drawn in *color*.
+    """
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pen = QPen(QColor(color))
+    pen.setWidth(max(2, size // 12))
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    m = pen.widthF() * 1.5          # margin from the pixmap edge
+    left, right = m, size - m
+    top, bottom = size * 0.30, size - m
+    tab_h = size * 0.10             # how far the tab rises above the body
+    tab_w = (right - left) * 0.45   # width of the tab
+    path = QPainterPath()
+    path.moveTo(left, bottom)
+    path.lineTo(left, top - tab_h)              # up the left edge…
+    path.lineTo(left + tab_w, top - tab_h)      # …across the tab…
+    path.lineTo(left + tab_w * 1.35, top)       # …down into the body top…
+    path.lineTo(right, top)
+    path.lineTo(right, bottom)
+    path.closeSubpath()                         # bottom edge
+    p.drawPath(path)
+    p.end()
+    return QIcon(pm)
+
+
+def _make_play_icon(size: int = 64, color: str = "white") -> QIcon:
+    """Draw a play glyph (filled triangle) — the "start preview" state icon."""
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    col = QColor(color)
+    pen = QPen(col)
+    pen.setWidth(max(2, size // 12))
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(QBrush(col))   # same-colour pen rounds the triangle corners
+    tri = QPolygonF([QPointF(size * 0.36, size * 0.26),
+                     QPointF(size * 0.36, size * 0.74),
+                     QPointF(size * 0.74, size * 0.50)])
+    p.drawPolygon(tri)
+    p.end()
+    return QIcon(pm)
+
+
+def _make_stop_icon(size: int = 64, color: str = "white") -> QIcon:
+    """Draw a stop glyph (X) — the "stop preview" state icon."""
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pen = QPen(QColor(color))
+    pen.setWidth(max(2, size // 12))
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    p.setPen(pen)
+    m = pen.widthF() * 1.5          # margin from the pixmap edge
+    lo, hi = m, size - m
+    p.drawLine(int(lo), int(lo), int(hi), int(hi))
+    p.drawLine(int(hi), int(lo), int(lo), int(hi))
+    p.end()
+    return QIcon(pm)
+
+
+def _make_refresh_icon(size: int = 64, color: str = "white") -> QIcon:
+    """Draw a refresh glyph (circular arrow) — the "retry" state icon."""
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    col = QColor(color)
+    pen = QPen(col)
+    pen.setWidth(max(2, size // 12))
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    p.setPen(pen)
+    m = pen.widthF() * 1.5          # margin from the pixmap edge
+    rect = QRectF(m, m, size - 2 * m, size - 2 * m)
+    # Arc with a gap on the right; the arrowhead closes the loop.
+    start, span = 40.0, 280.0
+    path = QPainterPath()
+    path.arcMoveTo(rect, start)
+    path.arcTo(rect, start, span)
+    p.drawPath(path)
+    # Arrowhead at the arc end, pointing along the tangent.
+    r = rect.width() / 2.0
+    cx, cy = rect.center().x(), rect.center().y()
+    a = math.radians(start + span)          # Qt angles: CCW, y-up on screen
+    ex = cx + r * math.cos(a)
+    ey = cy - r * math.sin(a)
+    tx, ty = -math.sin(a), -math.cos(a)     # tangent (direction of travel)
+    nx, ny = -ty, tx                        # normal
+    tip = (ex + tx * size * 0.16, ey + ty * size * 0.16)
+    base1 = (ex + nx * size * 0.10, ey + ny * size * 0.10)
+    base2 = (ex - nx * size * 0.10, ey - ny * size * 0.10)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(col))
+    p.drawPolygon(QPolygonF([QPointF(*tip), QPointF(*base1), QPointF(*base2)]))
+    p.end()
+    return QIcon(pm)
 
 
 def _wrap(text: str, fm, width: int, max_lines: int = 2) -> list:

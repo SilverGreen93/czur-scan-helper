@@ -63,7 +63,7 @@ class PreviewPane(QLabel):
         self._timer.setInterval(REPAINT_INTERVAL_MS)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._paint_latest)
-        self._show_placeholder("Preview is off — press “Start preview”")
+        self._show_placeholder("Preview is off — press the play button")
 
     # -- API -------------------------------------------------------------------
 
@@ -93,7 +93,7 @@ class PreviewPane(QLabel):
         """Drop any pending frame and return to the off placeholder."""
         self._quad = None
         self._span = None
-        self._show_placeholder("Preview is off — press “Start preview”")
+        self._show_placeholder("Preview is off — press the play button")
 
     # -- crop outline ------------------------------------------------------------
 

@@ -89,7 +89,7 @@ def test_gui_smoke():
         # 2. start preview
         win.btn_preview.click()
         wait_for(app, "state=Previewing", 15.0, lambda: win._state == "previewing")
-        assert win.btn_preview.text() == "Stop preview"
+        assert win.btn_preview.toolTip() == "Stop preview"
         assert win.btn_scan.isEnabled(), "Scan must be enabled while previewing"
         print("ok  preview started; controls re-wired")
 
@@ -124,7 +124,7 @@ def test_gui_smoke():
         # 5. stop preview
         win.btn_preview.click()
         wait_for(app, "state=Idle", 10.0, lambda: win._state == "stopped")
-        assert win.btn_preview.text() == "Start preview"
+        assert win.btn_preview.toolTip() == "Start preview"
         assert not win.btn_scan.isEnabled()
         assert win.preview.pixmap().isNull(), "preview pane should be cleared"
         print("ok  preview stopped; controls re-wired; pane cleared")
