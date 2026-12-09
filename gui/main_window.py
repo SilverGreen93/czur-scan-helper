@@ -23,7 +23,7 @@ import math
 import os
 import time
 
-from PyQt6.QtCore import QBuffer, QEvent, QIODevice, QPointF, QRectF, QSize, Qt, QUrl
+from PyQt6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QPointF, QRectF, QSize, Qt, QUrl
 from PyQt6.QtGui import QBrush, QColor, QDesktopServices, QKeySequence, QShortcut
 from PyQt6.QtGui import QAction, QIcon, QImage, QImageReader, QPainter, QPainterPath, QPalette, QPen, QPixmap
 from PyQt6.QtGui import QPolygonF
@@ -101,7 +101,16 @@ class MainWindow(QMainWindow):
         self._session_dir = None    # current scan-session directory (None until the first scan)
         self.settings = Settings(outdir=outdir)
         self.setWindowTitle("CZUR Scan Helper")
+        # Window size / position / maximized state: restored from the last run
+        # (saved in closeEvent); the fixed size is only the fallback.
         self.resize(1100, 720)
+        if self.settings.win_geom:
+            try:
+                self.restoreGeometry(QByteArray.fromBase64(self.settings.win_geom.encode("ascii")))
+            except Exception:    # noqa: BLE001 - stale/corrupt geometry must not block startup
+                pass
+        if self.settings.win_max:
+            self.showMaximized()
 
         self.worker = ScannerWorker(vid=vid, pid=pid)
 
@@ -536,6 +545,15 @@ class MainWindow(QMainWindow):
             event.accept()
             return
         self._closing = True
+        # Remember the window for the next launch (settings.json "window" key).
+        # saveGeometry() captures the *restored* size/position even while
+        # maximized, so un-maximizing returns to the right spot.
+        try:
+            self.settings.win_geom = bytes(self.saveGeometry().toBase64()).decode("ascii")
+            self.settings.win_max = self.isMaximized()
+            self.settings.save()
+        except Exception:    # noqa: BLE001 - never block closing on persistence
+            pass
         self.worker.stop()          # closes the device on the worker thread
         event.accept()
 

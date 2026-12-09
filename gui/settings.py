@@ -114,6 +114,9 @@ class Settings:
     Attributes:
         outdir (str): base directory where scan-session folders are created.
         base (str): base filename; files are ``<base>_<n>.jpg`` / ``<base>_<n>L.jpg``.
+        win_geom (str | None): base64 of ``QMainWindow.saveGeometry()`` — the
+            window size/position from the last run, restored at startup.
+        win_max (bool): whether the window was maximized when it closed.
     """
 
     def __init__(self, path: str | None = None, outdir: str | None = None):
@@ -132,6 +135,11 @@ class Settings:
         self.cots = _as_bool(data.get("cots", DEFAULT_COTS))
         self.dpi = data.get("dpi", DEFAULT_DPI)
         self.debug = _as_bool(data.get("debug", DEFAULT_DEBUG))
+        window = data.get("window")
+        if not isinstance(window, dict):
+            window = {}
+        self.win_geom = window.get("geometry") or None
+        self.win_max = _as_bool(window.get("maximized", False))
 
     def save(self):
         """Persist the current values to the JSON file (atomic write)."""
@@ -147,6 +155,10 @@ class Settings:
             "cots": self.cots,
             "dpi": self.dpi,
             "debug": self.debug,
+            "window": {
+                "geometry": self.win_geom,
+                "maximized": self.win_max,
+            },
         }
         _write_dict(self._path, data)
 
