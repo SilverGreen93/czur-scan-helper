@@ -48,7 +48,7 @@ from PyQt6.QtWidgets import (
 from czur.device import PID, VID
 from czur.output import new_session_dir, rotate_image, save
 from czur.output import DEFAULT_MODE
-from czur.worker import ERROR, PREVIEWING, SCANNING, STOPPED, ScannerWorker
+from czur.worker import DISCONNECTED, ERROR, PREVIEWING, SCANNING, STOPPED, ScannerWorker
 from .preview import PreviewPane
 from .settings import Settings, SettingsDialog
 
@@ -64,6 +64,7 @@ _STATE_TEXT = {
     STOPPED: "Idle",
     PREVIEWING: "Previewing",
     SCANNING: "Scanning…",
+    DISCONNECTED: "Disconnected",
     ERROR: "Error",
 }
 
@@ -299,7 +300,10 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
 
     def _on_preview_clicked(self):
-        if self.worker.scanner.streaming:
+        """Play / stop the preview; while disconnected this retries at once."""
+        # Follow our own state rather than asking the worker's Scanner: that
+        # object belongs to the worker thread (and goes away on an unplug).
+        if self._state in (PREVIEWING, SCANNING):
             self.preview.clear()
             self.worker.stop_stream()
         else:
@@ -466,8 +470,12 @@ class MainWindow(QMainWindow):
         self._state = state
         self.lbl_state.setText(_STATE_TEXT.get(state, state))
         self._apply_state(state)
-        if state == STOPPED:
+        if state in (STOPPED, DISCONNECTED):
             self.preview.clear()
+        if state == DISCONNECTED:
+            # Restored by the identity signal as soon as the worker finds the
+            # scanner again.
+            self.lbl_identity.setText("device: disconnected")
 
     def _apply_state(self, state: str):
         # The preview button is icon-only: the glyph (and tooltip) follows the
@@ -482,6 +490,13 @@ class MainWindow(QMainWindow):
             self.btn_preview.setToolTip("Stop preview")
             self.btn_preview.setEnabled(True)
             self.btn_scan.setEnabled(state == PREVIEWING)
+        elif state == DISCONNECTED:
+            # The worker keeps looking for the scanner and resumes the preview on
+            # its own once it is plugged back in; the button only skips the wait.
+            self.btn_preview.setIcon(self._icons["refresh"])
+            self.btn_preview.setToolTip("Scanner unplugged - waiting for it to come back")
+            self.btn_preview.setEnabled(True)
+            self.btn_scan.setEnabled(False)
         elif state == ERROR:
             self.btn_preview.setIcon(self._icons["refresh"])
             self.btn_preview.setToolTip("Retry connection")

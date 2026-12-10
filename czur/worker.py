@@ -17,6 +17,18 @@ Commands (tuples put on the queue via :meth:`send` / the convenience methods):
     ("stop",)           exit the loop; the device is closed in run()'s
                         finally block, on the worker thread
 
+Unplugging the scanner
+----------------------
+Pulling the USB cable is not fatal and does not end the thread. ``pump``
+reports the loss, the worker drops the device, goes to the ``disconnected``
+state and keeps looking for the scanner; when it comes back the stream is
+re-started automatically (the user asked for a preview by pressing play, and
+pressing stop is what cancels that). The same watch loop picks up a scanner
+that was plugged in after the app started.
+
+States (state_changed signal payload): ``stopped``, ``previewing``,
+``scanning``, ``disconnected``, ``error``.
+
 Stills state machine
 --------------------
 Both "Scan" and "pedal mode" produce unsolicited STI frames on the video
@@ -54,10 +66,17 @@ QUIET_FOR = 1.0    # s of stream silence before a buffered still batch is flushe
 OPEN_RETRIES = 3
 OPEN_RETRY_DELAY = 2.0    # s between open attempts
 
+# Looking for the scanner after it has been unplugged / was missing at startup.
+RECONNECT_DELAY = 2.0     # s between attempts while a preview is wanted
+WATCH_DELAY = 5.0         # s between attempts when nobody asked for a stream
+RECONNECT_LOG_EVERY = 5   # say "still waiting" once per this many attempts
+IDLE_SLEEP = 0.05         # s the pump loop sleeps when there is nothing to do
+
 # Worker states (state_changed signal payload).
 STOPPED = "stopped"
 PREVIEWING = "previewing"
 SCANNING = "scanning"
+DISCONNECTED = "disconnected"
 ERROR = "error"
 
 
@@ -71,9 +90,11 @@ class ScannerWorker(QThread):
     log = pyqtSignal(str)                # informational line
     error = pyqtSignal(str)              # error line (device not found, ...)
 
-    def __init__(self, parent=None, vid=VID, pid=PID):
+    def __init__(self, parent=None, vid=VID, pid=PID, scanner=None):
         super().__init__(parent)
-        self.scanner = Scanner(vid, pid)
+        # scanner is injectable so the recovery logic can be tested without
+        # hardware (see tests/test_disconnect.py).
+        self.scanner = scanner if scanner is not None else Scanner(vid, pid)
         # Wire the device hooks straight onto the signals. All invocations
         # happen on the worker thread; Qt delivers them queued to the GUI.
         self.scanner.frame_callback = self._on_frame
@@ -86,6 +107,10 @@ class ScannerWorker(QThread):
         self._latest_preview = None
         self._state = STOPPED
         self._stopping = False
+        self._open_error: "Exception | None" = None
+        self._want_stream = False       # the user pressed play and not (yet) stop
+        self._retry_at: "float | None" = None    # when to look for the device again
+        self._retries = 0               # failed lookups since the last success
 
     # -- public API (call from the GUI thread) ------------------------------
 
@@ -105,35 +130,42 @@ class ScannerWorker(QThread):
     def set_clock(self):
         self.send(("set_clock",))
 
-    def stop(self, timeout_ms=5000):
+    def stop(self, timeout_ms=8000):
         """Ask the worker to shut down and block until it has finished.
 
         The device is closed on the worker thread before this returns, so no
         libusb call is ever made from the GUI thread.
         """
+        # Setting the flag here as well (and not only through the queue) lets a
+        # backoff sleep return at once, so closing the window never has to wait
+        # for a reconnect attempt that is in flight.
+        self._stopping = True
         self._commands.put(("stop",))
-        self.wait(timeout_ms)
+        if not self.wait(timeout_ms):
+            # Still running: rather than letting Qt destroy a live QThread (and
+            # the device with it), give the pump loop another chance to finish.
+            self.wait(timeout_ms)
 
     # -- worker thread --------------------------------------------------------
 
     def run(self):
-        # Opening may fail (device absent, access denied). Emit the error and
-        # keep the worker alive so the GUI can show it and retry via
-        # start_stream.
-        self._open()
+        # Opening may fail (device absent, access denied). Surface it and stay
+        # alive: the scanner can be plugged in later, and the GUI can retry.
+        self._open_initial()
 
         while not self._stopping:
             self._drain_commands()
             if self._stopping:
                 break
             if self.scanner.streaming:
-                if not self.scanner.pump(0.02):
-                    self.error.emit("device event loop failed (unplugged?)")
-                    self._set_state(ERROR)
-                    break
-                self._flush_ready()
+                if self.scanner.pump(0.02):
+                    self._flush_ready()
+                else:
+                    self._handle_lost()
+            elif self._retry_at is not None:
+                self._retry_tick()
             else:
-                time.sleep(0.05)
+                time.sleep(IDLE_SLEEP)
 
         # Shutdown: always on the worker thread.
         try:
@@ -143,25 +175,102 @@ class ScannerWorker(QThread):
         self._set_state(STOPPED)
 
     def _open(self):
-        for attempt in range(1, OPEN_RETRIES + 1):
-            try:
-                self.scanner.open()
-                break
-            except Exception as e:    # noqa: BLE001
-                if attempt < OPEN_RETRIES:
-                    self.log.emit(
-                        "open failed (%s); retrying in %.0f s (%d/%d)"
-                        % (e, OPEN_RETRY_DELAY, attempt, OPEN_RETRIES))
-                    time.sleep(OPEN_RETRY_DELAY)
-                    continue
-                self._set_state(ERROR)
-                self.error.emit(str(e))
-                return False
+        """Try to open the device once (worker thread); True on success.
+
+        The failure is kept in :attr:`_open_error` and the callers decide how
+        loud to be: start-up complains, the reconnect loop just waits.
+        """
+        try:
+            self.scanner.open()
+        except Exception as e:    # noqa: BLE001
+            self._open_error = e
+            return False
+        self._open_error = None
         try:
             self.identity.emit(self.scanner.identity())
         except Exception as e:    # noqa: BLE001
             self.log.emit("warning: identity read failed: %s" % e)
         return True
+
+    def _open_initial(self):
+        """First open of the session, with a couple of retries (the scanner may
+        still be enumerating when the app starts)."""
+        for attempt in range(1, OPEN_RETRIES + 1):
+            if self._open():
+                return True
+            if attempt < OPEN_RETRIES:
+                self.log.emit(
+                    "open failed (%s); retrying in %.0f s (%d/%d)"
+                    % (self._open_error, OPEN_RETRY_DELAY, attempt, OPEN_RETRIES))
+                if self._sleep(OPEN_RETRY_DELAY):
+                    return False               # stop requested
+        self._set_state(ERROR)
+        self.error.emit(str(self._open_error))
+        self._schedule_retry()                 # it may be plugged in later
+        return False
+
+    def _sleep(self, seconds):
+        """Interruptible sleep (worker thread). True if a stop came in."""
+        end = time.monotonic() + seconds
+        while not self._stopping:
+            left = end - time.monotonic()
+            if left <= 0:
+                break
+            time.sleep(min(IDLE_SLEEP, left))
+        return self._stopping
+
+    # -- coming back after a removal ------------------------------------------
+
+    def _handle_lost(self):
+        """The scanner vanished mid-stream (worker thread).
+
+        Drop the device and everything that was in flight, then wait for it to
+        come back: a live thread and an open look-up loop are what make replug
+        work, so nothing here may exit the pump loop.
+        """
+        self._stills = []
+        self._latest_preview = None
+        self._last_still_t = None
+        try:
+            self.scanner.close()
+        except Exception as e:    # noqa: BLE001
+            self.log.emit("warning: close after disconnect failed: %s" % e)
+        self._retries = 0
+        self._schedule_retry()
+        self._set_state(DISCONNECTED)
+        self.error.emit("scanner disconnected")
+
+    def _schedule_retry(self):
+        """When to look for the scanner next: quickly while a preview is wanted,
+        slowly when nobody is waiting for the device."""
+        delay = RECONNECT_DELAY if self._want_stream else WATCH_DELAY
+        self._retry_at = time.monotonic() + delay
+
+    def _retry_tick(self):
+        """Look for the scanner again (worker thread, every RECONNECT_DELAY /
+        WATCH_DELAY seconds) and resume the stream if it is still wanted."""
+        now = time.monotonic()
+        if now < self._retry_at:
+            # Sleep in small steps so a queued "start preview" click is picked
+            # up at once instead of after the whole backoff.
+            self._sleep(min(0.2, self._retry_at - now))
+            return
+        if self._open():
+            self._retries = 0
+            if self._want_stream:
+                self.log.emit("scanner back, resuming preview")
+                self._open_stream()
+            else:
+                self._retry_at = None
+                self.log.emit("scanner found")
+                self._set_state(STOPPED)
+            return
+        self._retries += 1
+        if self._retries == 1 or not self._retries % RECONNECT_LOG_EVERY:
+            self.log.emit("waiting for the scanner (%d): %s" % (self._retries, self._open_error))
+        self._schedule_retry()
+
+    # -- command queue --------------------------------------------------------
 
     def _drain_commands(self):
         while True:
@@ -188,19 +297,49 @@ class ScannerWorker(QThread):
     def _cmd_start_stream(self):
         if self.scanner.streaming:
             return
+        # Remember that a live stream is wanted: after a removal the worker then
+        # brings it back on its own, which is what makes replug work without the
+        # user touching anything.
+        self._want_stream = True
+        self._open_stream()              # clears the backoff: try right now
+
+    def _open_stream(self):
+        """Bring the stream up (worker thread) and keep looking for the device.
+
+        Any failure leaves the worker alive, waiting to try again, rather than
+        in the dead-thread state the old code ended up in after an unplug.
+        """
+        self._retry_at = None
         if self.scanner.h is None and not self._open():
-            return                       # error already emitted; wait for retry
+            self._schedule_retry()
+            self._fail("could not open the scanner: %s" % self._open_error)
+            return
         try:
             self.scanner.start_stream()
         except Exception as e:           # noqa: BLE001
-            self._set_state(ERROR)
-            self.error.emit("start_stream failed: %s" % e)
+            try:
+                self.scanner.close()     # never leave a half-negotiated device
+            except Exception as e2:      # noqa: BLE001
+                self.log.emit("warning: close after a failed start failed: %s" % e2)
+            self._schedule_retry()
+            self._fail("start_stream failed: %s" % e)
             return
         self._stills = []
         self._last_still_t = None
         self._set_state(PREVIEWING)
 
+    def _fail(self, message):
+        """Report a failure and pick the state that matches what happens next:
+        DISCONNECTED while a look-up is pending for a wanted stream, ERROR
+        otherwise."""
+        self._set_state(DISCONNECTED if self._want_stream else ERROR)
+        self.error.emit(message)
+
     def _cmd_stop_stream(self):
+        # Stopping is explicit and final: stop wanting the stream (and so stop
+        # reconnecting to a scanner that is not there), then tear the pipe down.
+        self._want_stream = False
+        self._retry_at = None
         if not self.scanner.streaming:
             self._set_state(STOPPED)
             return
@@ -224,8 +363,8 @@ class ScannerWorker(QThread):
         self.log.emit("scan triggered")
 
     def _cmd_set_clock(self):
-        if self.scanner.h is None:
-            self.error.emit("set_clock ignored: device not open")
+        if self.scanner.h is None and not self._open():
+            self.error.emit("set_clock ignored: device not open (%s)" % self._open_error)
             return
         try:
             self.scanner.set_clock()

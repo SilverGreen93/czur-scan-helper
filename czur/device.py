@@ -18,6 +18,15 @@ Threading contract
   second, with a copy of the counters.
 * ``log_callback`` receives informational lines (teardown warnings, ...).
 
+Device removal
+--------------
+Pulling the USB cable is a normal event, not a fatal one. The first transfer
+that comes back with a "the device is gone" status sets :data:`Scanner.lost`;
+:data:`Scanner.pump` then returns ``False`` and stops re-entering libusb, and
+``stop_stream`` / ``close`` become best-effort (every call on a dead handle is
+swallowed). The owner is expected to drop the device and call :meth:`open`
+again later -- see czur.worker, which does exactly that and resumes the stream.
+
 Typical use (everything on the owner thread, e.g. czur.worker):
 
     scanner = Scanner()
@@ -115,6 +124,15 @@ MIN_FRAME_BYTES = 5000
 
 STATS_INTERVAL = 0.5               # s between stats_callback invocations in pump()
 
+# Transfer statuses that mean "this device is not there any more" (cable pulled,
+# device reset, taken over by the OS). Their buffer is owned by libusb again and
+# must never be read -- see Scanner._on_transfer.
+LOST_STATUSES = frozenset((usb1.TRANSFER_NO_DEVICE, usb1.TRANSFER_ERROR))
+
+# Empty transfers in a row that carry one of those statuses before we call it:
+# one is a normal gap in the video, a whole pool of them is a missing scanner.
+LOST_STREAK = ISO_TRANSFERS
+
 
 def jpeg_size(data):
     """Return (width, height) from the first SOFn marker, or None."""
@@ -187,12 +205,26 @@ class Scanner:
         self.log_callback: Optional[Callable[[str], None]] = None
 
         self._running = False
+        self._lost = False
+        self._empty_streak = 0
         self._pool = []
         self._cur = bytearray()
         self._cur_sti = False
         self._saw_err = False
         self._last_stats = 0.0
         self.stats = {"packets": 0, "bytes": 0, "sti_packets": 0, "errors": 0}
+
+    # -- state ----------------------------------------------------------------
+
+    @property
+    def lost(self) -> bool:
+        """True once the device has been reported gone by libusb.
+
+        Set from the transfer callback (or by a failing event loop); the owner
+        notices it when :meth:`pump` returns ``False`` and is then expected to
+        :meth:`close` and re-:meth:`open` the device. Cleared by :meth:`open`.
+        """
+        return self._lost
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -205,6 +237,13 @@ class Scanner:
         return False
 
     def open(self):
+        """Open the device and claim both interfaces. Raises on failure.
+
+        Also clears :attr:`lost`, so this is the call the owner uses to recover
+        from a removal (the device has to reappear on the bus first).
+        """
+        self._lost = False
+        self._empty_streak = 0
         ctx = usb1.USBContext()
         try:
             h = ctx.openByVendorIDAndProductID(self.vid, self.pid)
@@ -227,30 +266,60 @@ class Scanner:
             self.h.setAutoDetachKernelDriver(True)
         except usb1.USBErrorNotSupported:
             pass
-        self.h.claimInterface(IFACE_VC)
-        self.h.claimInterface(IFACE_VS)
+        try:
+            self.h.claimInterface(IFACE_VC)
+            self.h.claimInterface(IFACE_VS)
+        except usb1.USBError:
+            # Half-claimed: drop it so the next attempt starts from scratch and
+            # nothing is left to be closed from the garbage collector.
+            self._release_and_close()
+            raise
 
     def close(self):
+        """Stop streaming (best effort) and release the device. Idempotent."""
         if self.h is not None:
             try:
                 self.stop_stream()
             except Exception as e:
                 self._log("warning: stop_stream failed: %s" % e)
         self._release_and_close()
+        self._lost = False
+        self._empty_streak = 0
 
     def _release_and_close(self):
-        """Release the claimed interfaces and drop the handle. Idempotent."""
-        if self.h is not None:
+        """Release the claimed interfaces and drop the handle. Idempotent.
+
+        This is also the unplugged-scanner path, so no call here may propagate:
+        once the device is gone every libusb call can fail, and ``self.h`` /
+        ``self.ctx`` are cleared *first* so that a later garbage collection
+        cannot free them again (or on the wrong thread).
+        """
+        h, self.h = self.h, None
+        if h is not None:
             for iface in (IFACE_VS, IFACE_VC):
                 try:
-                    self.h.releaseInterface(iface)
-                except usb1.USBError:
-                    pass
-            self.h.close()
-            self.h = None
-        if self.ctx is not None:
-            self.ctx.close()
-            self.ctx = None
+                    h.releaseInterface(iface)
+                except Exception as e:    # noqa: BLE001 - teardown must not raise
+                    if not self._lost:
+                        self._log("warning: could not release interface %d: %s" % (iface, e))
+            try:
+                h.close()
+            except Exception as e:    # noqa: BLE001 - teardown must not raise
+                if not self._lost:
+                    self._log("warning: could not close the device handle: %s" % e)
+        ctx, self.ctx = self.ctx, None
+        if ctx is not None:
+            try:
+                ctx.close()
+            except Exception as e:    # noqa: BLE001 - nothing sensible to do
+                self._log("warning: could not close the USB context: %s" % e)
+        # Only drop the iso pool now: closing the context already ran the
+        # transfers' finalizers. Reaching them through the garbage collector
+        # instead could land in usb1's uninterruptible
+        # "while isSubmitted: handleEvents()" loop, which never ends once the
+        # context is gone.
+        self._pool = []
+        self._cur = bytearray()
 
     def _log(self, msg):
         if self.log_callback is not None:
@@ -259,9 +328,13 @@ class Scanner:
     # -- vendor control channel ---------------------------------------------
 
     def xu_write(self, cs, data):
+        if self.h is None:
+            raise RuntimeError("the scanner is closed (was it unplugged?)")
         self.h.controlWrite(RT_SET, SET_CUR, cs << 8, XU1, data, timeout=2000)
 
     def xu_read(self, cs, length):
+        if self.h is None:
+            raise RuntimeError("the scanner is closed (was it unplugged?)")
         return self.h.controlRead(RT_GET, GET_CUR, cs << 8, XU1, length, timeout=2000)
 
     def identity(self):
@@ -291,6 +364,8 @@ class Scanner:
             self.open()
         if self.streaming:
             return
+        self._lost = False
+        self._empty_streak = 0
         self.h.controlWrite(RT_SET, SET_CUR, CS_VS_PROBE << 8, 0x0001, PROBE, timeout=2000)
         self.h.controlWrite(RT_SET, SET_CUR, CS_VS_STILL_PROBE << 8, 0x0001, STILL_PROBE, timeout=2000)
         self.h.controlWrite(RT_SET, SET_CUR, CS_VS_COMMIT << 8, 0x0001, COMMIT, timeout=2000)
@@ -299,6 +374,9 @@ class Scanner:
 
         self._running = True
         self._pool = []
+        self._cur = bytearray()          # never prepend a dead stream's leftovers
+        self._cur_sti = False
+        self._saw_err = False
         for _ in range(ISO_TRANSFERS):
             t = self.h.getTransfer(iso_packets=ISO_PACKETS_PER_TRANSFER)
             t.setIsochronous(
@@ -314,14 +392,20 @@ class Scanner:
         self.xu_write(CS_UNK_14, CMD_14_9E)
         self.xu_write(CS_UNK_0F, CMD_0F_B9)
 
+        # Count only what *this* stream delivers: the counters keep growing
+        # across stop/start (the GUI derives rates from their deltas), so a
+        # "did any video arrive at all" check needs a per-stream baseline.
+        base_packets, base_bytes = self.stats["packets"], self.stats["bytes"]
         self.pump(settle)
-        if self.stats["bytes"] == 0:
+        got = self.stats["bytes"] - base_bytes
+        if got == 0:
             raise RuntimeError(
-                "streaming started but no video arrived. Another process may hold "
-                "the device, or the format negotiation was rejected."
+                "streaming started but no video arrived. The scanner may have "
+                "been unplugged, another process may hold the device, or the "
+                "format negotiation was rejected."
             )
         self._log("stream up: %d packets, %.1f MB in %.1f s"
-                  % (self.stats["packets"], self.stats["bytes"] / 1e6, settle))
+                  % (self.stats["packets"] - base_packets, got / 1e6, settle))
 
     def stop_stream(self):
         """Tear down the stream and fully release the device handle.
@@ -336,6 +420,10 @@ class Scanner:
           3. release the interfaces and close the handle.
         The device is re-opened lazily on the next :meth:`start_stream` /
         :meth:`set_clock`. This makes Stop -> Start work without a restart.
+
+        After a removal (:attr:`lost`) the same sequence runs, only quieter:
+        every call on the dead handle is expected to fail, and the endpoint
+        reset is skipped because there is no endpoint left to reset.
         """
         if not self.streaming:
             return
@@ -348,8 +436,12 @@ class Scanner:
             except usb1.USBError:
                 pass
 
+        # Let the cancellations (and, after a removal, libusb handing back every
+        # queued transfer) complete, so nothing is still submitted when the
+        # context is closed. The callback returns immediately while _running is
+        # False, so this can only be as slow as libusb noticing it has nothing.
         deadline = time.time() + 1.0
-        while time.time() < deadline:
+        while self.ctx is not None and time.time() < deadline:
             if not any(t.isSubmitted() for t in self._pool):
                 break
             try:
@@ -358,78 +450,136 @@ class Scanner:
                 break
 
         # Reset the endpoint, then drop the pool.
-        try:
-            self.h.setInterfaceAltSetting(IFACE_VS, 0)
-        except usb1.USBError as e:
-            # Benign on Windows (the endpoint is reset when the handle closes);
-            # on other platforms a failure here is a real problem, so keep it.
-            if _IS_WINDOWS and isinstance(e, usb1.USBErrorIO):
-                pass
-            else:
-                self._log("warning: could not restore alt 0: %s" % e)
-        self._pool = []
+        if self.h is not None and not self._lost:
+            try:
+                self.h.setInterfaceAltSetting(IFACE_VS, 0)
+            except usb1.USBError as e:
+                # Benign on Windows (the endpoint is reset when the handle closes);
+                # on other platforms a failure here is a real problem, so keep it.
+                if _IS_WINDOWS and isinstance(e, usb1.USBErrorIO):
+                    pass
+                else:
+                    self._log("warning: could not restore alt 0: %s" % e)
 
-        # Fully release the device handle (the restart-recovery path). The
-        # handle is re-opened on the next start_stream / set_clock.
+        # Fully release the device handle (the restart/replug recovery path). It
+        # is re-opened on the next start_stream / set_clock.
         self._release_and_close()
         self.streaming = False
 
     def _on_transfer(self, transfer):
-        # Runs inside a ctypes callback: never let an exception escape, and
-        # never resubmit once we have decided to shut down.
+        """libusb completion callback (a ctypes callback on the pumping thread).
+
+        Never lets an exception escape and never resubmits once we have decided
+        to shut down. Most importantly it must not touch the buffer of a transfer
+        that delivered nothing: when the cable is pulled, libusb hands *every*
+        queued transfer back at once (8 here, 128 packets each) with a "no
+        device" status, and reading such a buffer makes usb1 build ctypes views
+        of memory libusb already owns again. That used to abort the whole
+        interpreter (``Fatal Python error: _PyThreadState_Attach: non-NULL old
+        thread state``). Two struct reads are enough to keep out of it.
+
+        Everything else is deliberately left as permissive as possible: isochronous
+        video arrives in whatever-sized chunks the camera felt like sending, so a
+        transfer or packet the driver does not like still gets parsed and its
+        packets are filtered one by one (see _consume).
+        """
+        if not self._running or self._lost:
+            return                     # tearing down, or the device already went
         try:
-            for status, buf in transfer.iterISO():
-                if status != usb1.TRANSFER_COMPLETED or len(buf) < 2:
-                    continue
-                hlen, flags = buf[0], buf[1]
-                if hlen < 2 or hlen > len(buf):
-                    continue
-
-                self.stats["packets"] += 1
-                self.stats["bytes"] += len(buf) - hlen
-                if flags & FLAG_STI:
-                    self.stats["sti_packets"] += 1
-                    self._cur_sti = True
-                if flags & FLAG_ERR:
-                    self.stats["errors"] += 1
-                    self._saw_err = True
-
-                self._cur += buf[hlen:]
-
-                if flags & FLAG_EOF:
-                    if len(self._cur) >= MIN_FRAME_BYTES and not self._saw_err:
-                        frame = Frame(bytes(self._cur), self._cur_sti, time.time())
-                        if self.frame_callback is not None:
-                            try:
-                                self.frame_callback(frame)
-                            except Exception as e:    # noqa: BLE001
-                                self._log("frame_callback error: %r" % e)
-                    self._cur = bytearray()
-                    self._cur_sti = False
-                    self._saw_err = False
+            status = transfer.getStatus()
+            if status == usb1.TRANSFER_NO_DEVICE:
+                self._lost = True
+                return
+            if not transfer.getActualLength():
+                # An empty round trip: nothing to parse -- and, after a removal,
+                # nothing whose buffer we are allowed to touch either. Empty
+                # transfers are normal (the camera does not always fill a whole
+                # 16 ms window), so they go straight back in the queue; only a
+                # whole pool of them, reported as gone, means the scanner left.
+                self._empty_streak += 1
+                if status in LOST_STATUSES and self._empty_streak >= LOST_STREAK:
+                    self._lost = True
+                    return
+            else:
+                self._empty_streak = 0
+                self._consume(transfer)
         except Exception as e:                     # noqa: BLE001
             self._log("callback error: %r" % e)
 
-        if self._running:
-            try:
-                transfer.submit()
-            except usb1.USBError:
-                pass                               # shutting down or unplugged
+        if not self._running or self._lost:
+            return
+        try:
+            transfer.submit()
+        except Exception as e:                     # noqa: BLE001
+            # A transfer we cannot hand back to the device means the stream stops
+            # by itself, so report the loss now instead of pumping an event loop
+            # that has nothing left to deliver.
+            self._lost = True
+            self._log("resubmit failed: %s" % e)
+
+    def _consume(self, transfer):
+        """Append one transfer's payload to the frame being built and deliver it
+        on its EOF packet. Only ever called from _on_transfer."""
+        for status, buf in transfer.iterISO():
+            # Short and even empty packets are normal here: the camera sends what
+            # it has. Only a device-reported error marks the frame unusable.
+            if status != usb1.TRANSFER_COMPLETED or len(buf) < 2:
+                continue
+            hlen, flags = buf[0], buf[1]
+            if hlen < 2 or hlen > len(buf):
+                continue
+
+            self.stats["packets"] += 1
+            self.stats["bytes"] += len(buf) - hlen
+            if flags & FLAG_STI:
+                self.stats["sti_packets"] += 1
+                self._cur_sti = True
+            if flags & FLAG_ERR:
+                self.stats["errors"] += 1
+                self._saw_err = True
+
+            self._cur += buf[hlen:]
+
+            if flags & FLAG_EOF:
+                if len(self._cur) >= MIN_FRAME_BYTES and not self._saw_err:
+                    frame = Frame(bytes(self._cur), self._cur_sti, time.time())
+                    if self.frame_callback is not None:
+                        try:
+                            self.frame_callback(frame)
+                        except Exception as e:    # noqa: BLE001
+                            self._log("frame_callback error: %r" % e)
+                self._cur = bytearray()
+                self._cur_sti = False
+                self._saw_err = False
 
     def pump(self, seconds):
         """Pump the libusb event loop for `seconds` (~20 ms slices).
 
-        Returns True on success, False if the event loop raised (device
-        unplugged, bus error). While pumping, ``stats_callback`` is invoked
-        about every :data:`STATS_INTERVAL` seconds with a copy of the
-        counters.
+        Returns True on success, False if the device went away or the event loop
+        raised (unplugged, bus error) — in both cases :attr:`lost` is set and no
+        further libusb call is made from here, so the owner can safely close and
+        re-open the device. While pumping, ``stats_callback`` is invoked about
+        every :data:`STATS_INTERVAL` seconds with a copy of the counters.
         """
+        if self.ctx is None:
+            self._lost = True
+            self._log("event loop error: device is closed")
+            return False
         end = time.monotonic() + seconds
         while time.monotonic() < end:
+            if self._lost:
+                self._log("device disconnected")
+                return False
             try:
                 self.ctx.handleEventsTimeout(0.02)
             except usb1.USBError as e:
                 self._log("event loop error: %s" % e)
+                self._lost = True
+                return False
+            if self._lost:
+                # A callback in this slice reported the removal: stop re-entering
+                # libusb and let the owner deal with it.
+                self._log("device disconnected")
                 return False
             now = time.monotonic()
             if self.stats_callback is not None and now - self._last_stats >= STATS_INTERVAL:
