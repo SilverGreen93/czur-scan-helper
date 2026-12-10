@@ -23,7 +23,7 @@ import math
 import os
 import time
 
-from PyQt6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QPointF, QRectF, QSize, Qt, QUrl
+from PyQt6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QPointF, QRectF, QSize, Qt, QTimer, QUrl
 from PyQt6.QtGui import QBrush, QColor, QDesktopServices, QKeySequence, QShortcut
 from PyQt6.QtGui import QAction, QIcon, QImage, QImageReader, QPainter, QPainterPath, QPalette, QPen, QPixmap
 from PyQt6.QtGui import QPolygonF
@@ -88,6 +88,51 @@ def _icon_button_qss(accent: QColor, disabled: QColor) -> str:
         "pressed": accent.darker(115).name(),
         "disabled": disabled.name(),
     }
+
+
+class _ElidedLabel(QLabel):
+    """A label that always shows as much of its text as fits.
+
+    QStatusBar paints its temporary message *over* its permanent widgets, so two
+    texts end up printed on top of each other ("device: ETR14 …" under
+    "starting…"). The window therefore never uses showMessage(): the fields that
+    can outgrow the bar are one of these, so the texts sit side by side and just
+    lose their middle when the window gets narrow instead of overrunning or
+    hiding each other. The full text stays available as the tooltip.
+    """
+
+    def __init__(self, text="", parent=None):
+        super().__init__("", parent)
+        self._full = ""
+        self.setText(text)
+
+    def setText(self, text):
+        self._full = str(text)
+        self.setToolTip(self._full)
+        self._fit()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self):
+        elided = self.fontMetrics().elidedText(
+            self._full, Qt.TextElideMode.ElideMiddle, max(1, self.width()))
+        if elided != self.text():       # guarded: re-fitting must not re-enter here
+            super().setText(elided)
+
+    # QLabel sizes itself (and demands to be sized) by the text it holds, which
+    # after eliding is only what fitted *last* time: the field would stay narrow
+    # for good. So report the layout's numbers from the full text instead.
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        width = self.fontMetrics().horizontalAdvance(self._full) + 2 * self.margin()
+        return QSize(max(hint.width(), width), hint.height())
+
+    def minimumSizeHint(self):
+        # No width to demand: this label always makes do with what it is given.
+        return QSize(0, super().minimumSizeHint().height())
 
 
 class MainWindow(QMainWindow):
@@ -251,15 +296,32 @@ class MainWindow(QMainWindow):
         file_menu.addAction("Quit", self.close)
 
         # -- status bar ---------------------------------------------------------
-        self.lbl_identity = QLabel("device: —")
+        # device · state · stats on the left, the last message on the right. Each
+        # field is an _ElidedLabel and showMessage() is never called: QStatusBar
+        # paints its temporary message straight over these widgets.
+        self.lbl_identity = _ElidedLabel("device: —")
         self.lbl_state = QLabel(_STATE_TEXT[STOPPED])
         self.lbl_state.setMinimumWidth(90)
-        self.lbl_stats = QLabel("")
+        self.lbl_stats = _ElidedLabel("")
+        self.lbl_message = _ElidedLabel()
+        self.lbl_message.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        # The identity string (model · firmware · serial) is the longest and least
+        # actionable field: it is capped and loses characters first (its whole
+        # text is the tooltip), so the state, the rate counters and above all the
+        # message stay readable however the window is sized.
+        self.lbl_identity.setMinimumWidth(180)
+        self.lbl_identity.setMaximumWidth(520)
+        self.lbl_message.setMinimumWidth(240)
         sb = self.statusBar()
-        sb.addWidget(self.lbl_identity)
+        sb.addWidget(self.lbl_identity, 2)
         sb.addWidget(self.lbl_state)
         sb.addWidget(self.lbl_stats)
-        sb.showMessage("starting…")
+        sb.addPermanentWidget(self.lbl_message, 1)
+        self._message_timer = QTimer(self)
+        self._message_timer.setSingleShot(True)
+        self._message_timer.timeout.connect(lambda: self.lbl_message.setText(""))
+        self._awaiting_device = True      # cleared by the first identity we get
+        self._show_message("Connecting to the scanner…")
 
         # -- wiring ---------------------------------------------------------------
         self.worker.identity.connect(self._on_identity)
@@ -326,7 +388,7 @@ class MainWindow(QMainWindow):
             self._sync_mode_radio()
             # A session in progress keeps its original directory; only the next
             # session (and the "Open folder" target) reflect the new settings.
-            self.statusBar().showMessage(
+            self._show_message(
                 "Settings saved. New scan sessions use %s" % self.settings.outdir, 8000
             )
 
@@ -422,7 +484,7 @@ class MainWindow(QMainWindow):
                     self._on_error("could not delete %s: %s" % (os.path.basename(p), e))
                     return
         self.thumbs.takeItem(self.thumbs.row(item))
-        self.statusBar().showMessage("Deleted %s" % name, 8000)
+        self._show_message("Deleted %s" % name, 8000)
 
     def _rotate_thumbnail(self, item: QListWidgetItem, clockwise: bool):
         """Rotate a captured still 90 degrees in place (CW or CCW).
@@ -443,7 +505,7 @@ class MainWindow(QMainWindow):
         self.thumbs.viewport().update(self.thumbs.visualRect(
             self.thumbs.model().index(self.thumbs.row(item), 0)
         ))
-        self.statusBar().showMessage(
+        self._show_message(
             "Rotated %s %s" % (os.path.basename(path), direction), 8000
         )
 
@@ -458,6 +520,17 @@ class MainWindow(QMainWindow):
         # Ensure the freshly added item is visible.
         self.thumbs.scrollToBottom()
 
+    # -- status messages ----------------------------------------------------------
+
+    def _show_message(self, text: str, timeout_ms: int | None = None):
+        """Put *text* in the status bar's message field (GUI thread). Without a
+        timeout it stays until the next message replaces it."""
+        self.lbl_message.setText(text)
+        if timeout_ms:
+            self._message_timer.start(timeout_ms)
+        else:
+            self._message_timer.stop()
+
     # -- worker signal handlers (GUI thread) ------------------------------------
 
     def _on_identity(self, ident: dict):
@@ -465,6 +538,9 @@ class MainWindow(QMainWindow):
             "%s  ·  fw %s  ·  SN %s"
             % (ident.get("model", "?"), ident.get("firmware", "?"), ident.get("serial", "?"))
         )
+        if self._awaiting_device:
+            self._awaiting_device = False
+            self._show_message("")      # the startup placeholder has done its job
 
     def _on_state(self, state: str):
         self._state = state
@@ -511,7 +587,7 @@ class MainWindow(QMainWindow):
         if self._session_dir is None:
             try:
                 self._session_dir = new_session_dir(self.settings.outdir, self.settings.base)
-                self.statusBar().showMessage("Session: %s" % os.path.basename(self._session_dir), 6000)
+                self._show_message("Session: %s" % os.path.basename(self._session_dir), 6000)
             except OSError as e:
                 self._on_error("could not create session folder: %s" % e)
                 return
@@ -526,7 +602,7 @@ class MainWindow(QMainWindow):
         # save() writes only the processed 12 MP image (the laser image is dropped).
         for path in paths:
             self._add_thumbnail(None, path)
-        self.statusBar().showMessage(
+        self._show_message(
             "Saved %d still(s) to %s" % (len(paths), os.path.basename(self._session_dir)), 10000
         )
 
@@ -548,10 +624,10 @@ class MainWindow(QMainWindow):
         )
 
     def _on_log(self, msg: str):
-        self.statusBar().showMessage(msg, 8000)
+        self._show_message(msg, 8000)
 
     def _on_error(self, msg: str):
-        self.statusBar().showMessage("ERROR: %s" % msg, 20000)
+        self._show_message("ERROR: %s" % msg, 20000)
 
     # -- shutdown ------------------------------------------------------------------
 
