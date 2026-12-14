@@ -60,6 +60,30 @@ THUMB_H = 105     # frame and vertical scrollbar the icon fits — no scrollbar)
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_OUTDIR = os.path.join(_REPO_ROOT, "scans")
 
+# Title-bar / taskbar icon: the launcher icon rasterised from the scan glyph by
+# tools/make_app_icon.py. Every generated size is registered on its own so the
+# 16 px title bar gets a pixmap that was drawn for 16 px rather than the 1024 px
+# master shrunk down; the master itself is deliberately left out — nothing on
+# screen is that big, and it is the one file not worth reading at startup.
+_ICON_SIZES = (16, 24, 32, 48, 64, 128, 256, 512)
+
+
+def app_icon() -> QIcon:
+    """The generated app icon, or the bare scan glyph if assets/ is missing.
+
+    The fallback covers a source checkout whose icons were never generated;
+    without it the window would sit there with Qt's default icon. The glyph is
+    drawn in the icon's own ink colour because a title bar is light, unlike the
+    accent-coloured buttons the white glyph is meant for.
+    """
+    icon = QIcon()
+    for px in _ICON_SIZES:
+        path = os.path.join(_REPO_ROOT, "assets", "icons", "appicon-%d.png" % px)
+        if os.path.exists(path):
+            icon.addFile(path)
+    return icon if icon.availableSizes() else _make_scan_icon(64, "#32383e")
+
+
 _STATE_TEXT = {
     STOPPED: "Idle",
     PREVIEWING: "Previewing",
@@ -147,6 +171,9 @@ class MainWindow(QMainWindow):
         self._session_dir = None    # current scan-session directory (None until the first scan)
         self.settings = Settings(outdir=outdir)
         self.setWindowTitle("CZUR Scan Helper")
+        # Covers this window, its taskbar button and the dialogs parented to it.
+        # main.py sets the same icon app-level for anything not parented here.
+        self.setWindowIcon(app_icon())
         # Window size / position / maximized state: restored from the last run
         # (saved in closeEvent); the fixed size is only the fallback.
         self.resize(1100, 720)
