@@ -279,6 +279,11 @@ APP_PYDIR = "share/czur-scan-helper/python"
 # itself is pure Python (see _stage_unix_root), so these are the packages it
 # imports: libusb1 for the scanner, numpy + opencv + Pillow for the image
 # pipeline, PyQt6 for the window.
+#
+# Ubuntu's python3-libusb1 trails pyproject's "libusb1>=3.3" (2.0.1 on 24.04)
+# and still runs this code: the only name the app uses that 2.x lacks,
+# usb1.DeviceHandle, appears in a `from __future__ import annotations` annotation,
+# which is never evaluated. Arch's python-libusb1 is current.
 DEB_DEPENDS = ["python3", "python3-libusb1", "python3-numpy", "python3-opencv",
                "python3-pil", "python3-pyqt6"]
 ZST_DEPENDS = ["python", "python-libusb1", "python-numpy", "python-opencv",

@@ -1,0 +1,199 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  CZURScanHelper - per-user MSI installer (WiX v5).
+
+  Packages the PyInstaller one-file exe from dist\ (the scanner window) into a
+  single small MSI that installs for the current user only: no elevation, the
+  file under %LOCALAPPDATA%\Programs\CZURScanHelper, a Start Menu shortcut, and
+  a normal Add/Remove Programs entry.  Reinstalling the same version over an
+  existing install is allowed (AllowSameVersionUpgrades), which is what makes it
+  easy to drop a rebuilt MSI of the same version onto the same machine.
+
+  There is no PATH entry: this application has no command line, so the install
+  folder is nothing a terminal ever needs to know.
+
+  Build with installer\build.ps1 (build the exe first with build.py), or
+  manually (always -arch x64 - see the comment inside <Package>):
+
+    wix build installer\Product.wxs -arch x64 -ext WixToolset.UI.wixext -d Version=1.0 -o CZURScanHelper-1.0.msi
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+
+  <?ifndef Version?><?define Version = "1.0" ?><?endif?>
+  <?ifndef DistDir?><?define DistDir = "..\dist" ?><?endif?>
+  <?ifndef AssetsDir?><?define AssetsDir = "..\assets" ?><?endif?>
+
+  <Package Name="CZUR Scan Helper"
+           Manufacturer="SilverGreen93"
+           Version="$(var.Version)"
+           UpgradeCode="88B4037E-5028-45B8-B3C2-8E9903ABF8D7"
+           Language="1033"
+           Scope="perUser"
+           Compressed="yes"
+           InstallerVersion="500">
+
+    <!--
+      "perUser" produces a pure per-user package: ALLUSERS is left unset, so
+      Windows Installer always uses the per-user context and no elevation is
+      ever attempted.  (Windows Installer records installation data -
+      including the Add/Remove Programs entry - under HKLM for every MSI
+      regardless of scope; the file, shortcut and folders below are what
+      install per-user.)
+
+      The package must also be built 64-bit (wix build -arch x64, see
+      installer\build.ps1): WiX defaults to an x86 package, whose ARP entry
+      lands in the HKLM\...\Uninstall\Wow6432Node sub-hive instead of the
+      64-bit view.  The exe is 64-bit anyway.
+
+      The UpgradeCode identifies this product across versions and must never be
+      reused by another package - not even by the sibling projects of this
+      author, whose installers would otherwise treat each other as upgrades.
+    -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- Setup wizard: Welcome -> Verify Ready -> progress -> Finish. -->
+    <UIRef Id="InstallWizard" />
+
+    <Icon Id="AppIcon.ico" SourceFile="$(var.AssetsDir)\app_icon.ico" />
+    <!--
+      Add/Remove Programs details.  WiX v4+ already publishes DisplayName,
+      DisplayVersion and Publisher from the Package attributes, but pinning
+      them as properties costs nothing; the Support/Contact/Comments values
+      must come from the ARP*-prefixed property names (plain URLInfoAbout/
+      Contact are not published).
+
+      Everything a person only reads is spelled "CZUR Scan Helper", with a
+      space; every name that is typed or stored - CZURScanHelper.exe, the
+      install folder, the HKCU keys, the Start Menu folder, this MSI's own file
+      name - stays "CZURScanHelper", without one.
+    -->
+    <Property Id="DisplayName" Value="CZUR Scan Helper" />
+    <Property Id="DisplayVersion" Value="$(var.Version)" />
+    <Property Id="Publisher" Value="SilverGreen93" />
+    <Property Id="ARPCOMMENTS" Value="CZUR Aura Pro book scanner." />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/SilverGreen93/czur-scan-helper" />
+    <Property Id="ARPCONTACT" Value="https://github.com/SilverGreen93/czur-scan-helper" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <!-- Installs under %LOCALAPPDATA%\Programs\CZURScanHelper (no admin). -->
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="LocalProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="CZURScanHelper" />
+      </Directory>
+    </StandardDirectory>
+
+    <!-- Start Menu shortcuts (per-user, shown for the installing user). -->
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationMenuFolder" Name="CZURScanHelper" />
+    </StandardDirectory>
+
+    <Feature Id="MainApplication" Title="CZURScanHelper" Level="1">
+      <ComponentGroupRef Id="ApplicationFiles" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="ProgramsFolderCleanup" />
+    </Feature>
+
+  </Package>
+
+  <!--
+    Everything installed under %LOCALAPPDATA% follows the two per-user rules
+    Windows Installer checks (wix msi validate, ICE38 and ICE64): each
+    component keys off an HKCU registry value instead of a file, and every
+    folder the install creates gets a RemoveFile entry, so a repair re-copies
+    the file it should and an uninstall leaves no empty folders behind.
+  -->
+  <Fragment>
+    <ComponentGroup Id="ApplicationFiles" Directory="INSTALLFOLDER">
+      <Component Id="InstallFolderCleanup" Directory="INSTALLFOLDER">
+        <RegistryValue Root="HKCU" Key="Software\CZURScanHelper" Name="InstallFolder"
+                       Type="integer" Value="1" KeyPath="yes" />
+        <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+      </Component>
+      <!--
+        A component that keys off a registry value *and* carries a file cannot
+        use WiX's auto-generated GUID (WIX0230), so this one is pinned: the GUID
+        stays put across versions, which is what lets MajorUpgrade replace an
+        old install instead of leaving it behind.
+      -->
+      <Component Id="GuiExeComp" Guid="0C13511B-30F8-401C-8E1B-E38EEC04DF19">
+        <RegistryValue Root="HKCU" Key="Software\CZURScanHelper" Name="GuiExe"
+                       Type="integer" Value="1" KeyPath="yes" />
+        <File Source="$(var.DistDir)\CZURScanHelper.exe" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+
+  <!-- %LOCALAPPDATA%\Programs is shared with other per-user installs, so it
+       is only ever removed when it is already empty. -->
+  <Fragment>
+    <Component Id="ProgramsFolderCleanup" Directory="LocalProgramsFolder">
+      <RegistryValue Root="HKCU" Key="Software\CZURScanHelper" Name="ProgramsFolder"
+                     Type="integer" Value="1" KeyPath="yes" />
+      <RemoveFolder Id="RemoveProgramsFolder" On="uninstall" />
+    </Component>
+  </Fragment>
+
+  <Fragment>
+    <Component Id="StartMenuShortcut" Directory="ApplicationMenuFolder">
+      <RegistryValue Root="HKCU"
+                     Key="Software\CZURScanHelper"
+                     Name="StartMenuShortcut"
+                     Type="integer"
+                     Value="1"
+                     KeyPath="yes" />
+      <Shortcut Id="ApplicationShortcut"
+                Name="CZUR Scan Helper"
+                Description="CZUR Aura Pro book scanner"
+                Target="[INSTALLFOLDER]CZURScanHelper.exe"
+                WorkingDirectory="INSTALLFOLDER" />
+      <RemoveFolder Id="RemoveApplicationMenuFolder" On="uninstall" />
+    </Component>
+  </Fragment>
+
+  <!--
+    Standard WiX dialogs forming a simple wizard for the per-user install:
+    Welcome -> Verify Ready (Install) -> progress -> Finish.  Repair/Remove
+    from Programs and Features uses the maintenance dialogs.  The standard
+    sequence shows ProgressDlg, the Verify Ready and Finish dialogs.
+  -->
+  <Fragment>
+    <UI Id="InstallWizard">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Segoe UI" Size="9" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Segoe UI" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Segoe UI" Size="10" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+      <DialogRef Id="WelcomeDlg" />
+      <DialogRef Id="VerifyReadyDlg" />
+      <DialogRef Id="ExitDialog" />
+      <DialogRef Id="MaintenanceWelcomeDlg" />
+      <DialogRef Id="MaintenanceTypeDlg" />
+
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" />
+
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="1" Condition="NOT Installed" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2" Condition="Installed AND NOT PATCH" />
+
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+    </UI>
+
+    <UIRef Id="WixUI_Common" />
+  </Fragment>
+
+</Wix>

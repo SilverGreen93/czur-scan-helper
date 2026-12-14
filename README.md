@@ -70,6 +70,26 @@ The release number is written in exactly one place, `czur/__init__.py`
 the two before it starts, because the artifact names, the exe's version resource
 and the installer are all built from it.
 
+### Windows installer
+
+`installer/build.ps1` wraps the exe in a per-user MSI (no administrator
+password: the program goes to `%LOCALAPPDATA%\Programs\CZURScanHelper`, the
+shortcut to the current user's Start Menu). It needs [WiX v5] and PowerShell 7:
+
+```
+dotnet tool install --global wix
+wix extension add -g WixToolset.UI.wixext
+
+python build.py --only exe
+installer\build.ps1              # -> dist\CZURScanHelper-<ver>.msi
+```
+
+The script reads the version from `pyproject.toml`, trims it to the `Major.Minor`
+an MSI can carry, and refuses to build if `dist\CZURScanHelper.exe` reports a
+different one, so an installer can never claim to be a version its payload is
+not.
+
+[WiX v5]: https://wixtoolset.org/documentation/
 [fpm]: https://fpm.readthedocs.io/en/latest/installing.html
 
 ## Settings
