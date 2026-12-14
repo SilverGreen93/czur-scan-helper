@@ -1,10 +1,14 @@
 # CZUR Scan Helper
 
+[![GitHub release (latest by date)](https://img.shields.io/github/v/release/SilverGreen93/czur-scan-helper)](https://github.com/SilverGreen93/czur-scan-helper/releases/latest) [![Downloads (Latest Release)](https://img.shields.io/github/downloads/SilverGreen93/czur-scan-helper/latest/total?label=latest%20release%20downloads)](https://github.com/SilverGreen93/czur-scan-helper/releases/latest) ![GitHub all releases](https://img.shields.io/github/downloads/SilverGreen93/czur-scan-helper/total?label=total%20downloads)
+
 This is a Python application built using PyQt6 GUI to enable the CZUR Aura Pro scanner to be used on any operating system.
 
 The original software only supports Windows and MacOS, with Linux support available only for the high-end scanner models. So I reversed engineer the scanner protocol and written this Python application that works on any OS without relying on proprietary software.
 
 The protocol is described here: [PROTOCOL.md](PROTOCOL.md). The protocol might be extended to support the other CZUR scanner models as well. It was tested and confirmed working only wich CZUR Aura Pro.
+
+Prebuilt Windows builds come as a portable zip and a per-user MSI; Linux gets `.deb` and `.pkg.tar.zst`, macOS a `.dmg`. See [Releases](https://github.com/SilverGreen93/czur-scan-helper/releases/latest).
 
 ## Key advantages
 
@@ -50,6 +54,7 @@ supports:
 | Host    | Artifact                                              | Needs                                     |
 |---------|-------------------------------------------------------|-------------------------------------------|
 | Windows | `dist/CZURScanHelper-<ver>-windows.zip`               | `pip install -e ".[gui,build]"`           |
+| Windows | `dist\CZURScanHelper-<ver>.msi`                       | WiX v5, `installer\build.ps1` (below)     |
 | macOS   | `dist/CZURScanHelper-<ver>-macos.dmg`                 | `pip install -e ".[gui,build]"`           |
 | Linux   | `dist/czur-scan-helper_<ver>_amd64.deb`               | `pip install -e ".[build]"` and [fpm]     |
 | Linux   | `dist/czur-scan-helper-<ver>-x86_64.pkg.tar.zst`      | fpm, plus `bsdtar` (`libarchive-tools`)   |
@@ -69,6 +74,12 @@ The release number is written in exactly one place, `czur/__init__.py`
 (`__version__`), and `pyproject.toml` repeats it for `pip`. `build.py` compares
 the two before it starts, because the artifact names, the exe's version resource
 and the installer are all built from it.
+
+Cutting a release is `git tag v<ver> && git push --tags`: the tag runs
+`.github/workflows/release.yml`, which builds all four artifacts and the MSI on
+GitHub's runners and attaches them to the release. The tag is only a label - the
+number inside the artifacts is `czur.__version__`, so bump it (and
+`pyproject.toml`) in the commit before the tag.
 
 ### Windows installer
 
