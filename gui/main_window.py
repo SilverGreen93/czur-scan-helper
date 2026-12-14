@@ -178,7 +178,7 @@ class MainWindow(QMainWindow):
         self.btn_folder.setIcon(_make_folder_icon())
         self.btn_folder.setToolTip("Open folder")
         for btn in (self.btn_preview, self.btn_scan, self.btn_folder):
-            btn.setIconSize(QSize(26, 26))
+            btn.setIconSize(QSize(32, 32))
             btn.setFixedSize(56, 56)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._apply_icon_button_colors()
@@ -668,12 +668,14 @@ def _paired_laser_path(path: str) -> str:
 
 
 def _make_scan_icon(size: int = 64, color: str = "white") -> QIcon:
-    """Draw the scan glyph as an overhead document camera (the desk-stand
-    scanner's hardware): a stand with a horizontal arm, a camera head looking
-    down at a sheet of paper, dashed beam lines onto the page.
+    """Draw the scan glyph as a scan frame with a camera in its centre: four
+    right-angled viewfinder brackets marking the page corners, and a camera
+    (body, viewfinder bump, lens) sitting in the middle of the frame.
 
-    Rendered at runtime with QPainter so the app needs no icon assets; the
-    pixmap is transparent, sized *size* px, and drawn in *color*.
+    Everything is stroked with square caps and miter joins so the glyph reads
+    as crisp square corners. Rendered at runtime with QPainter so the app
+    needs no icon assets; the pixmap is transparent, sized *size* px, and
+    drawn in *color*.
     """
     pm = QPixmap(size, size)
     pm.fill(Qt.GlobalColor.transparent)
@@ -684,32 +686,34 @@ def _make_scan_icon(size: int = 64, color: str = "white") -> QIcon:
     w = max(2.0, size // 16)
     pen = QPen(col)
     pen.setWidthF(w)
-    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    pen.setCapStyle(Qt.PenCapStyle.SquareCap)       # crisp square corners
+    pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
     p.setPen(pen)
-    # stand (vertical mast) + horizontal arm reaching over the paper
-    p.drawLine(QPointF(9 * u, 6 * u), QPointF(9 * u, 58 * u))
-    p.drawLine(QPointF(9 * u, 10 * u), QPointF(54 * u, 10 * u))
-    # camera head hanging from the arm, lens pointing down
-    p.drawRoundedRect(QRectF(32 * u, 10 * u, 13 * u, 9 * u), 2 * u, 2 * u)
-    p.setBrush(QBrush(col))
-    p.setPen(Qt.PenStyle.NoPen)
-    p.drawEllipse(QPointF(38.5 * u, 22 * u), 1.8 * u, 1.8 * u)   # lens
     p.setBrush(Qt.BrushStyle.NoBrush)
-    # dashed beam fanning from the lens out to the page corners
-    thin = QPen(col)
-    thin.setWidthF(w * 0.55)
-    thin.setCapStyle(Qt.PenCapStyle.RoundCap)
-    thin.setStyle(Qt.PenStyle.DashLine)
-    p.setPen(thin)
-    p.drawLine(QPointF(37 * u, 25 * u), QPointF(23 * u, 43 * u))
-    p.drawLine(QPointF(40 * u, 25 * u), QPointF(48 * u, 43 * u))
-    # the paper, with a couple of text lines
-    p.setPen(pen)
-    p.drawRoundedRect(QRectF(19 * u, 44 * u, 33 * u, 14 * u), 1.5 * u, 1.5 * u)
-    p.setPen(thin)
-    p.drawLine(QPointF(23 * u, 49 * u), QPointF(48 * u, 49 * u))
-    p.drawLine(QPointF(23 * u, 53 * u), QPointF(38 * u, 53 * u))
+    # the scan frame: four right-angled brackets at the page corners
+    lo, hi = 8.0, 56.0                  # outer bounds of the frame
+    arm = 14.0                          # how far each bracket's legs reach
+    frame = QPainterPath()
+    for cx, cy, sx, sy in ((lo, lo, 1, 1), (hi, lo, -1, 1),
+                           (hi, hi, -1, -1), (lo, hi, 1, -1)):
+        frame.moveTo((cx + sx * arm) * u, cy * u)
+        frame.lineTo(cx * u, cy * u)
+        frame.lineTo(cx * u, (cy + sy * arm) * u)
+    p.drawPath(frame)
+    # the camera, centred in the frame, drawn as one closed outline so the body
+    # and the viewfinder bump share a single unbroken edge
+    cam = QPainterPath()
+    cam.moveTo(16 * u, 45 * u)
+    cam.lineTo(16 * u, 23 * u)                      # up the left edge
+    cam.lineTo(25 * u, 23 * u)                      # top-left shoulder
+    cam.lineTo(27.5 * u, 19 * u)                    # …up into the bump
+    cam.lineTo(36.5 * u, 19 * u)
+    cam.lineTo(39 * u, 23 * u)                      # …and back down
+    cam.lineTo(48 * u, 23 * u)                      # top-right shoulder
+    cam.lineTo(48 * u, 45 * u)                      # down the right edge
+    cam.closeSubpath()                              # bottom edge
+    p.drawPath(cam)
+    p.drawEllipse(QPointF(32 * u, 34 * u), 6 * u, 6 * u)       # lens
     p.end()
     return QIcon(pm)
 
@@ -760,9 +764,11 @@ def _make_play_icon(size: int = 64, color: str = "white") -> QIcon:
     pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     p.setPen(pen)
     p.setBrush(QBrush(col))   # same-colour pen rounds the triangle corners
-    tri = QPolygonF([QPointF(size * 0.36, size * 0.26),
-                     QPointF(size * 0.36, size * 0.74),
-                     QPointF(size * 0.74, size * 0.50)])
+    # Centred on its bounding box, which puts the triangle's mass slightly left
+    # of the apex — a play glyph reads centred only when it is nudged that way.
+    tri = QPolygonF([QPointF(size * 0.27, size * 0.18),
+                     QPointF(size * 0.27, size * 0.82),
+                     QPointF(size * 0.73, size * 0.50)])
     p.drawPolygon(tri)
     p.end()
     return QIcon(pm)
