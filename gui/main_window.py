@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 import time
 
 from PyQt6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QPointF, QRectF, QSize, Qt, QTimer, QUrl
@@ -68,17 +69,31 @@ DEFAULT_OUTDIR = os.path.join(_REPO_ROOT, "scans")
 _ICON_SIZES = (16, 24, 32, 48, 64, 128, 256, 512)
 
 
-def app_icon() -> QIcon:
-    """The generated app icon, or the bare scan glyph if assets/ is missing.
+def _asset_root() -> str:
+    """Where the generated assets live.
 
-    The fallback covers a source checkout whose icons were never generated;
-    without it the window would sit there with Qt's default icon. The glyph is
-    drawn in the icon's own ink colour because a title bar is light, unlike the
-    accent-coloured buttons the white glyph is meant for.
+    Next to the sources in a checkout; inside the bundle when frozen, because a
+    one-file exe has no "next to the sources" - build.py ships assets/ into
+    sys._MEIPASS and PyInstaller sets both of those attributes.
     """
+    if getattr(sys, "frozen", False):
+        return os.path.join(getattr(sys, "_MEIPASS", ""), "assets")
+    return os.path.join(_REPO_ROOT, "assets")
+
+
+def app_icon() -> QIcon:
+    """The generated app icon, or the bare scan glyph if the assets are missing.
+
+    The fallback covers a source checkout whose icons were never generated
+    (tools/make_app_icon.py); without it the window would sit there with Qt's
+    default icon. The glyph is drawn in the icon's own ink colour because a
+    title bar is light, unlike the accent-coloured buttons the white glyph is
+    meant for.
+    """
+    icons = os.path.join(_asset_root(), "icons")
     icon = QIcon()
     for px in _ICON_SIZES:
-        path = os.path.join(_REPO_ROOT, "assets", "icons", "appicon-%d.png" % px)
+        path = os.path.join(icons, "appicon-%d.png" % px)
         if os.path.exists(path):
             icon.addFile(path)
     return icon if icon.availableSizes() else _make_scan_icon(64, "#32383e")

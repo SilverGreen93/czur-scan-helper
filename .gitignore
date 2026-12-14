@@ -1,3 +1,26 @@
-.vscode
-scans/
+# Python
 __pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# PyInstaller
+*.spec
+
+# WiX
+installer/bin/
+installer/obj/
+
+# The application's own output: scans saved by the GUI (see README)
+scans/
+
+# Editors / OS
+.idea/
+.vscode/
+Thumbs.db
+Desktop.ini

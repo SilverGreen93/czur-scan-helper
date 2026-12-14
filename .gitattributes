@@ -1,0 +1,29 @@
+###############################################################################
+# Set default behavior to automatically normalize line endings.
+###############################################################################
+* text=auto
+
+###############################################################################
+# Test fixtures and USB captures are compared or parsed byte for byte, so git
+# must never rewrite their line endings on checkout.
+###############################################################################
+tests/*.jpg -text
+usb-captures/*.pcapng -text
+
+###############################################################################
+# Python sources
+###############################################################################
+*.py text eol=lf
+
+###############################################################################
+# Batch / PowerShell scripts must keep CRLF to be runnable on Windows.
+###############################################################################
+*.ps1  text eol=crlf
+*.cmd  text eol=crlf
+*.bat  text eol=crlf
+
+###############################################################################
+# WiX sources keep CRLF for Windows tools.
+###############################################################################
+*.wxs  text eol=crlf
+*.wxi  text eol=crlf

@@ -1,0 +1,40 @@
+[project]
+name = "czur-scan-helper"
+version = "1.0"
+description = "Use the CZUR Aura Pro book scanner on any OS, without the proprietary driver"
+requires-python = ">=3.9"
+dependencies = [
+    "libusb1>=3.3",
+    "numpy>=1.24",
+    "opencv-python>=4.8",
+    "Pillow>=10.0",
+]
+
+[project.optional-dependencies]
+gui = ["PyQt6>=6.6"]
+test = ["pytest>=7"]
+# Pillow is already a runtime dependency, so unlike most projects there is
+# nothing extra to name here for PyInstaller's .ico -> .icns conversion.
+build = ["pyinstaller>=6"]
+
+# gui-scripts, not scripts: on Windows the stub is built without a console, so
+# launching from a terminal or a menu entry never flashes a terminal window.
+[project.gui-scripts]
+czur-scan-helper = "gui.__main__:main"
+
+[project.urls]
+Homepage = "https://github.com/SilverGreen93/czur-scan-helper"
+"Bug Tracker" = "https://github.com/SilverGreen93/czur-scan-helper/issues"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+# Flat layout with two top-level packages. Both have to be named: auto-discovery
+# in a flat layout refuses to guess when there is more than one candidate.
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["czur*", "gui*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

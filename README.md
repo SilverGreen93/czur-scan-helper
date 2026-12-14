@@ -27,6 +27,51 @@ The protocol is described here: [PROTOCOL.md](PROTOCOL.md). The protocol might b
 - Auto-cropping with finger cots
 - Packaging for release
 
+## Running from source
+
+The dependencies are declared in `pyproject.toml`, so an editable install of the
+project brings them in:
+
+```
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -e ".[gui,test]"
+python main.py
+```
+
+`python main.py` is a shim over `gui/__main__.py`, which is what the packaged
+app runs (`python3 -m gui`).
+
+## Building
+
+PyInstaller cannot cross-compile, so `build.py` builds what its host OS
+supports:
+
+| Host    | Artifact                                              | Needs                                     |
+|---------|-------------------------------------------------------|-------------------------------------------|
+| Windows | `dist/CZURScanHelper-<ver>-windows.zip`               | `pip install -e ".[gui,build]"`           |
+| macOS   | `dist/CZURScanHelper-<ver>-macos.dmg`                 | `pip install -e ".[gui,build]"`           |
+| Linux   | `dist/czur-scan-helper_<ver>_amd64.deb`               | `pip install -e ".[build]"` and [fpm]     |
+| Linux   | `dist/czur-scan-helper-<ver>-x86_64.pkg.tar.zst`      | fpm, plus `bsdtar` (`libarchive-tools`)   |
+
+```
+python build.py                    # everything this host can do
+python build.py --only exe         # or dmg, deb, zst
+```
+
+The Windows and macOS artifacts carry Python, Qt and the image libraries with
+them. The Linux packages ship only this repository's Python code and depend on
+the distribution's own `python3-pyqt6`, `python3-opencv`, `python3-numpy`,
+`python3-pil` and `python3-libusb1`, which keeps them small and lets the distro
+patch Qt.
+
+The release number is written in exactly one place, `czur/__init__.py`
+(`__version__`), and `pyproject.toml` repeats it for `pip`. `build.py` compares
+the two before it starts, because the artifact names, the exe's version resource
+and the installer are all built from it.
+
+[fpm]: https://fpm.readthedocs.io/en/latest/installing.html
+
 ## Settings
 
 Settings are persisted in a plain JSON file (`settings.json`) created on first run:
