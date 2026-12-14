@@ -252,9 +252,13 @@ class Scanner:
             raise
         if h is None:
             ctx.close()
+            # Only suggest lsusb where it exists. On Windows "not found" often
+            # means "found, but on a driver libusb cannot open" (see czur.driver,
+            # which the worker checks right after this fails), so pointing a
+            # Windows user at a Linux command is wrong twice over.
             raise RuntimeError(
-                "no %04x:%04x found. Is the scanner powered on and plugged in? "
-                "Check lsusb." % (self.vid, self.pid)
+                "no %04x:%04x found. Is the scanner powered on and plugged in?%s"
+                % (self.vid, self.pid, "" if _IS_WINDOWS else " Check lsusb.")
             )
         self.ctx = ctx
         self.h = h

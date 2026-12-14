@@ -103,6 +103,22 @@ not.
 [WiX v5]: https://wixtoolset.org/documentation/
 [fpm]: https://fpm.readthedocs.io/en/latest/installing.html
 
+## Troubleshooting
+
+**"Scanner needs a different driver" on Windows.** Windows picks the driver the
+moment a device is plugged in, and for the Aura Pro it picks the stock video
+driver (or CZUR's own). libusb cannot talk to a device through either, so no
+raw-USB application - this one included - can see the scanner until the driver is
+replaced. Run [Zadig], pick the scanner, install **libusbK** (if the scanner is
+not in the list, turn on *Options -> List All Devices*), then unplug the scanner
+and plug it back in. The app looks for the scanner every few seconds and picks it
+up by itself, so no restart is needed, and saved settings are untouched.
+
+The app reports what it found - the scanner's device nodes and the driver each is
+on - so `not plugged in` and `plugged in but unavailable` never look the same.
+
+[Zadig]: https://zadig.akeo.ie
+
 ## Settings
 
 Settings are persisted in a plain JSON file (`settings.json`) created on first run:

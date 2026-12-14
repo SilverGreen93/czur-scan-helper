@@ -56,6 +56,7 @@ import time
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
+from . import driver
 from .device import PID, VID, Scanner
 
 QUIET_FOR = 1.0    # s of stream silence before a buffered still batch is flushed
@@ -89,9 +90,16 @@ class ScannerWorker(QThread):
     identity = pyqtSignal(dict)          # {"model", "firmware", "serial"}
     log = pyqtSignal(str)                # informational line
     error = pyqtSignal(str)              # error line (device not found, ...)
+    # Windows only: the scanner is on the bus but Windows has it on a driver
+    # libusb cannot open, so "not found" is not the whole story (czur.driver).
+    driver_hint = pyqtSignal(str)
 
     def __init__(self, parent=None, vid=VID, pid=PID, scanner=None):
         super().__init__(parent)
+        # Kept for the driver probe (see _hint_driver), which has to ask Windows
+        # about the device by id: the scanner object itself may be an injected
+        # fake, and a device that cannot be opened has nothing to be asked.
+        self.vid, self.pid = vid, pid
         # scanner is injectable so the recovery logic can be tested without
         # hardware (see tests/test_disconnect.py).
         self.scanner = scanner if scanner is not None else Scanner(vid, pid)
@@ -206,8 +214,29 @@ class ScannerWorker(QThread):
                     return False               # stop requested
         self._set_state(ERROR)
         self.error.emit(str(self._open_error))
+        self._hint_driver()                    # and name the fix, when there is one
         self._schedule_retry()                 # it may be plugged in later
         return False
+
+    def _hint_driver(self):
+        """Windows only: say so when the scanner is on the bus but Windows has it
+        on a driver libusb cannot open (worker thread, once per app run).
+
+        ``Scanner.open`` can only report "no 04fc:1101 found", which on Windows
+        is frequently not the truth: the scanner is there, it just belongs to
+        usbvideo / CZUR's own driver, and unlike Linux there is no way to take it
+        over at runtime - the driver has to be installed. SetupAPI sees the
+        device either way, so the difference can be checked; see czur.driver.
+
+        Only the startup open calls this. The look-up loop that runs afterwards
+        does not, because re-checking every few seconds would turn one useful
+        dialog into a nag.
+        """
+        device = driver.scan(self.vid, self.pid)
+        if device is None or not device.present or device.usable:
+            return                        # nothing to report, or nothing to fix
+        self.log.emit("scanner is on driver(s): %s" % device.driver_names())
+        self.driver_hint.emit(device.advice())
 
     def _sleep(self, seconds):
         """Interruptible sleep (worker thread). True if a stop came in."""

@@ -47,6 +47,7 @@ from PyQt6.QtWidgets import (
 )
 
 from czur.device import PID, VID
+from czur.driver import ZADIG_URL
 from czur.output import new_session_dir, rotate_image, save
 from czur.output import DEFAULT_MODE
 from czur.worker import DISCONNECTED, ERROR, PREVIEWING, SCANNING, STOPPED, ScannerWorker
@@ -373,6 +374,7 @@ class MainWindow(QMainWindow):
         self.worker.stats.connect(self._on_stats)
         self.worker.log.connect(self._on_log)
         self.worker.error.connect(self._on_error)
+        self.worker.driver_hint.connect(self._on_driver_hint)
 
         # Space = Scan. Only fires while the Scan button is enabled (previewing).
         self.scn_scan = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
@@ -670,6 +672,23 @@ class MainWindow(QMainWindow):
 
     def _on_error(self, msg: str):
         self._show_message("ERROR: %s" % msg, 20000)
+
+    def _on_driver_hint(self, advice: str):
+        """Windows only: the scanner is on the bus but Windows owns it through a
+        driver libusb cannot use (``czur.driver``), and a status-bar line that
+        disappears in eight seconds is not enough to get a person to install a
+        driver. The dialog says what to run; the button saves them typing it.
+
+        Emitted once per run, from the failed startup open only - while the
+        worker keeps looking for the scanner, the ordinary error message is what
+        repeats, so this never turns into a nag.
+        """
+        box = QMessageBox(QMessageBox.Icon.Warning, "Scanner needs a different driver",
+                          advice, QMessageBox.StandardButton.Ok, self)
+        zadig = box.addButton("Get Zadig", QMessageBox.ButtonRole.ActionRole)
+        box.exec()
+        if box.clickedButton() is zadig:
+            QDesktopServices.openUrl(QUrl(ZADIG_URL))
 
     # -- shutdown ------------------------------------------------------------------
 
