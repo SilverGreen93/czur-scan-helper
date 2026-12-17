@@ -119,8 +119,9 @@ on - so `not plugged in` and `plugged in but unavailable` never look the same.
 
 **"Scanner access denied" on Linux.** Nothing needs installing - the app takes the
 scanner over from the kernel's `uvcvideo` driver by itself - but a normal user may
-not open USB devices until a udev rule says so. This is the usual first-connection
-failure, and the dialog has a *Copy commands* button for it. By hand:
+not open USB devices until a udev rule says so. The `.deb` and `.pkg.tar.zst`
+packages install that rule themselves, so this only happens with a source or pip
+install. The dialog has a *Copy commands* button for it. By hand:
 
 ```
 echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="04fc", ATTR{idProduct}=="1101", MODE="0666"' | sudo tee /etc/udev/rules.d/70-czur.rules

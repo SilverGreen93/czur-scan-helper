@@ -284,6 +284,14 @@ APP_PYDIR = "share/czur-scan-helper/python"
 # and still runs this code: the only name the app uses that 2.x lacks,
 # usb1.DeviceHandle, appears in a `from __future__ import annotations` annotation,
 # which is never evaluated. Arch's python-libusb1 is current.
+# The udev rule that lets a normal user open the scanner, and the script that makes
+# udev notice it on install. Both live in udev/ as plain files so that the package,
+# the README, the first-connection dialog (czur.access) and PROTOCOL.md can be
+# checked against one another (tests/test_access.py).
+UDEV_DIR = ROOT / "udev"
+UDEV_RULE = UDEV_DIR / "70-czur.rules"
+UDEV_AFTER_INSTALL = UDEV_DIR / "after-install.sh"
+
 DEB_DEPENDS = ["python3", "python3-libusb1", "python3-numpy", "python3-opencv",
                "python3-pil", "python3-pyqt6"]
 ZST_DEPENDS = ["python", "python-libusb1", "python-numpy", "python-opencv",
@@ -338,6 +346,9 @@ def _fpm_common(target: str, arch: str, out: Path) -> list[str]:
             "--maintainer", MAINTAINER,
             "--url", URL,
             "-p", str(out),
+            # Make udev pick up the shipped rule for a scanner that is already
+            # plugged in (see _install_udev_rule).
+            "--after-install", str(UDEV_AFTER_INSTALL),
             # No --license on purpose: this repository has no LICENSE file yet,
             # so there is nothing true to put in the package metadata.
             ]
@@ -461,6 +472,23 @@ def _stage_unix_root(pkg_dir: Path) -> None:
         newline="\n",
     )
     _install_icons(share)
+    _install_udev_rule(prefix / "usr")
+
+
+def _install_udev_rule(usr: Path) -> None:
+    """Ship the udev rule, so a fresh install can open the scanner at once.
+
+    Without it the first connection fails with "access denied" until the user
+    creates the rule by hand (the app explains how, see czur.access). It goes to
+    /usr/lib/udev/rules.d, where packages put theirs: /etc/udev/rules.d stays the
+    administrator's, and a rule of the same name there overrides this one.
+    """
+    if not UDEV_RULE.is_file():
+        raise RuntimeError("%s is missing - the Linux packages need it" % UDEV_RULE)
+    dest = usr / "lib" / "udev" / "rules.d"
+    dest.mkdir(parents=True, exist_ok=True)
+    shutil.copy(UDEV_RULE, dest / UDEV_RULE.name)
+    (dest / UDEV_RULE.name).chmod(0o644)
 
 
 def _install_icons(share: Path) -> None:

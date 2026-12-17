@@ -13,6 +13,10 @@ test_diagnose
 test_rule_matches_docs
     The rule we tell people to create is the one PROTOCOL.md documents.
 
+test_package_ships_the_rule
+    The Linux packages install udev/70-czur.rules - the same rule the dialog
+    shows - and run the script that makes udev notice it.
+
 test_worker_hints_once
     The hint reaches the GUI once per kind of problem, from the startup open and
     from the look-up loop (the usual story is "start the app, then plug the
@@ -106,6 +110,49 @@ def test_rule_matches_docs():
         'SUBSYSTEM=="usb", ATTR{idVendor}=="1234", ATTR{idProduct}=="abcd", MODE="0666"'), \
         "ids must be lower-case hex, as udev matches them"
     print("ok  the rule in the dialog is the rule in PROTOCOL.md")
+
+
+def _load_build():
+    """build.py is a script, not a package: import it by path (it does nothing
+    at import time - everything happens in main())."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("czur_build", os.path.join(ROOT, "build.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_package_ships_the_rule():
+    """The .deb / .pkg.tar.zst install the rule the dialog tells people to create."""
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    build = _load_build()
+    shipped = build.UDEV_RULE.read_text(encoding="utf-8")
+    assert shipped.strip() == access.udev_rule(), (
+        "udev/70-czur.rules says %r, czur.access says %r" % (shipped.strip(), access.udev_rule()))
+    assert shipped.endswith("\n") and shipped.count("\n") == 1, "one rule, one line"
+    print("ok  udev/70-czur.rules is the rule the dialog and PROTOCOL.md show")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        build._install_udev_rule(Path(tmp) / "usr")
+        staged = Path(tmp) / "usr" / "lib" / "udev" / "rules.d" / "70-czur.rules"
+        assert staged.read_text(encoding="utf-8") == shipped, "the staged rule differs"
+        assert staged.stat().st_mode & 0o777 == 0o644, oct(staged.stat().st_mode)
+    print("ok  staged at usr/lib/udev/rules.d/70-czur.rules, mode 644")
+
+    for target in ("deb", "pacman"):
+        args = build._fpm_common(target, "amd64", Path("out"))
+        assert args[args.index("--after-install") + 1] == str(build.UDEV_AFTER_INSTALL), args
+    script = build.UDEV_AFTER_INSTALL.read_text(encoding="utf-8")
+    assert "idVendor=04fc" in script and "idProduct=1101" in script, \
+        "the install script must trigger for this scanner only"
+    assert script.rstrip().endswith("exit 0"), "an install script must never fail the install"
+    if os.name == "posix":
+        check = subprocess.run(["sh", "-n", str(build.UDEV_AFTER_INSTALL)], capture_output=True)
+        assert check.returncode == 0, check.stderr.decode()
+    print("ok  both packages run the install script, which is valid sh and cannot fail")
 
 
 class FailsWith:
@@ -248,7 +295,7 @@ def test_dialog_offers_commands():
 
 def main():
     failed = False
-    for test in (test_diagnose, test_rule_matches_docs,
+    for test in (test_diagnose, test_rule_matches_docs, test_package_ships_the_rule,
                  test_worker_hints_once, test_dialog_offers_commands):
         print("== %s" % test.__name__)
         try:
