@@ -57,7 +57,7 @@ supports:
 | Windows | `dist\CZURScanHelper-<ver>.msi`                       | WiX v5, `installer\build.ps1` (below)     |
 | macOS   | `dist/CZURScanHelper-<ver>-macos.dmg`                 | `pip install -e ".[gui,build]"`           |
 | Linux   | `dist/czur-scan-helper_<ver>_amd64.deb`               | `pip install -e ".[build]"` and [fpm]     |
-| Linux   | `dist/czur-scan-helper-<ver>-x86_64.pkg.tar.zst`      | fpm, plus `bsdtar` (`libarchive-tools`)   |
+| Linux   | `dist/czur-scan-helper-<ver>-x86_64.pkg.tar.zst`      | fpm, plus `bsdtar` (see [Linux packages](#linux-packages)) |
 
 ```
 python build.py                    # everything this host can do
@@ -80,6 +80,34 @@ Cutting a release is `git tag v<ver> && git push --tags`: the tag runs
 GitHub's runners and attaches them to the release. The tag is only a label - the
 number inside the artifacts is `czur.__version__`, so bump it (and
 `pyproject.toml`) in the commit before the tag.
+
+### Linux packages
+
+Both packages are built with [fpm], a Ruby gem. On **Arch / Manjaro** Ruby's
+standard library is split into several packages, and fpm fails to start
+(`cannot load such file -- erb`) until the missing one is installed:
+
+```
+sudo pacman -S ruby ruby-erb libarchive     # libarchive provides bsdtar, which the .pkg.tar.zst needs
+gem install --user-install fpm              # a user gem: no sudo, nothing in /usr
+```
+
+`gem` puts the `fpm` command in `~/.local/share/gem/ruby/<version>/bin`, which is
+not on the `PATH`. Add it to your shell's startup file (`~/.bashrc` or `~/.zshrc`)
+and open a new terminal:
+
+```
+export PATH="$(ruby -e 'puts Gem.user_dir')/bin:$PATH"
+```
+
+Check it with `fpm --version`. If it complains about another
+`cannot load such file -- <name>`, install `ruby-<name>` the same way. On
+Debian / Ubuntu it is `sudo apt install ruby` and the same `gem install` line,
+and for the `.pkg.tar.zst` there, `sudo apt install libarchive-tools`.
+
+Then build with `python build.py --only deb` or `python build.py --only zst`. Both
+packages install the udev rule (`udev/70-czur.rules`) that lets a normal user open
+the scanner.
 
 ### Windows installer
 
