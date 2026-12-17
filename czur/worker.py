@@ -56,7 +56,7 @@ import time
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
-from . import driver
+from . import access, driver
 from .device import PID, VID, Scanner
 
 QUIET_FOR = 1.0    # s of stream silence before a buffered still batch is flushed
@@ -93,6 +93,10 @@ class ScannerWorker(QThread):
     # Windows only: the scanner is on the bus but Windows has it on a driver
     # libusb cannot open, so "not found" is not the whole story (czur.driver).
     driver_hint = pyqtSignal(str)
+    # Linux only: the scanner is on the bus but may not be opened (no udev rule
+    # yet) or is in use. Payload: dialog title, text, shell commands to copy
+    # ("" when there are none). Once per kind of problem per run (czur.access).
+    access_hint = pyqtSignal(str, str, str)
 
     def __init__(self, parent=None, vid=VID, pid=PID, scanner=None):
         super().__init__(parent)
@@ -119,6 +123,7 @@ class ScannerWorker(QThread):
         self._want_stream = False       # the user pressed play and not (yet) stop
         self._retry_at: "float | None" = None    # when to look for the device again
         self._retries = 0               # failed lookups since the last success
+        self._access_hinted: "set[str]" = set()   # access_hint titles already shown
 
     # -- public API (call from the GUI thread) ------------------------------
 
@@ -215,8 +220,24 @@ class ScannerWorker(QThread):
         self._set_state(ERROR)
         self.error.emit(str(self._open_error))
         self._hint_driver()                    # and name the fix, when there is one
+        self._hint_access()
         self._schedule_retry()                 # it may be plugged in later
         return False
+
+    def _hint_access(self):
+        """Linux only: explain a first-connection failure that is not "unplugged"
+        (worker thread). See czur.access.
+
+        Unlike the Windows driver hint this also runs from the look-up loop,
+        because the usual first-run story is "start the app, *then* plug the
+        scanner in" and the denied open happens in that loop. Each kind of problem
+        is reported once per run, so it cannot turn into a nag.
+        """
+        hint = access.diagnose(self._open_error, self.vid, self.pid)
+        if hint is None or hint.title in self._access_hinted:
+            return
+        self._access_hinted.add(hint.title)
+        self.access_hint.emit(hint.title, hint.text, hint.commands)
 
     def _hint_driver(self):
         """Windows only: say so when the scanner is on the bus but Windows has it
@@ -297,6 +318,7 @@ class ScannerWorker(QThread):
         self._retries += 1
         if self._retries == 1 or not self._retries % RECONNECT_LOG_EVERY:
             self.log.emit("waiting for the scanner (%d): %s" % (self._retries, self._open_error))
+        self._hint_access()
         self._schedule_retry()
 
     # -- command queue --------------------------------------------------------
@@ -342,6 +364,7 @@ class ScannerWorker(QThread):
         if self.scanner.h is None and not self._open():
             self._schedule_retry()
             self._fail("could not open the scanner: %s" % self._open_error)
+            self._hint_access()
             return
         try:
             self.scanner.start_stream()

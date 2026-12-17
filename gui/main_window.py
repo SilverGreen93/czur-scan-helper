@@ -29,6 +29,7 @@ from PyQt6.QtGui import QBrush, QColor, QDesktopServices, QKeySequence, QShortcu
 from PyQt6.QtGui import QAction, QIcon, QImage, QImageReader, QPainter, QPainterPath, QPalette, QPen, QPixmap
 from PyQt6.QtGui import QPolygonF
 from PyQt6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QDialog,
     QGridLayout,
@@ -375,6 +376,7 @@ class MainWindow(QMainWindow):
         self.worker.log.connect(self._on_log)
         self.worker.error.connect(self._on_error)
         self.worker.driver_hint.connect(self._on_driver_hint)
+        self.worker.access_hint.connect(self._on_access_hint)
 
         # Space = Scan. Only fires while the Scan button is enabled (previewing).
         self.scn_scan = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
@@ -689,6 +691,23 @@ class MainWindow(QMainWindow):
         box.exec()
         if box.clickedButton() is zadig:
             QDesktopServices.openUrl(QUrl(ZADIG_URL))
+
+    def _on_access_hint(self, title: str, text: str, commands: str):
+        """Linux only: the scanner is on the bus but cannot be opened - usually no
+        udev rule yet on a first connection (``czur.access``). The dialog says what
+        is wrong; when there are commands that fix it, the button puts them on the
+        clipboard so they can be pasted into a terminal as they are.
+
+        Emitted at most once per kind of problem per run, so a scanner that stays
+        unreachable does not keep popping this up.
+        """
+        box = QMessageBox(QMessageBox.Icon.Warning, title, text,
+                          QMessageBox.StandardButton.Ok, self)
+        copy = box.addButton("Copy commands", QMessageBox.ButtonRole.ActionRole) if commands else None
+        box.exec()
+        if copy is not None and box.clickedButton() is copy:
+            QApplication.clipboard().setText(commands)
+            self._show_message("Commands copied: paste them in a terminal", 8000)
 
     # -- shutdown ------------------------------------------------------------------
 

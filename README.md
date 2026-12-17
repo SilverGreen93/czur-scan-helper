@@ -117,6 +117,23 @@ up by itself, so no restart is needed, and saved settings are untouched.
 The app reports what it found - the scanner's device nodes and the driver each is
 on - so `not plugged in` and `plugged in but unavailable` never look the same.
 
+**"Scanner access denied" on Linux.** Nothing needs installing - the app takes the
+scanner over from the kernel's `uvcvideo` driver by itself - but a normal user may
+not open USB devices until a udev rule says so. This is the usual first-connection
+failure, and the dialog has a *Copy commands* button for it. By hand:
+
+```
+echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="04fc", ATTR{idProduct}=="1101", MODE="0666"' | sudo tee /etc/udev/rules.d/70-czur.rules
+sudo udevadm control --reload-rules
+sudo udevadm trigger
+```
+
+Unplug and replug the scanner if it still does not work; the app picks it up
+without a restart. While the app has the scanner it disappears from `/dev/video*`
+and comes back when the app lets go, so **"Scanner is in use"** means another
+program (a second copy of this app, a video call, OBS) has it. If neither dialog
+appears, check that `lsusb` lists `04fc:1101`.
+
 [Zadig]: https://zadig.akeo.ie
 
 ## Settings
