@@ -51,7 +51,7 @@ import usb1                                            # noqa: E402
 
 from czur import device as device_mod                  # noqa: E402
 from czur import worker as worker_mod                  # noqa: E402
-from czur.device import FLAG_EOF, FLAG_ERR, Scanner    # noqa: E402
+from czur.device import FLAG_EOF, FLAG_ERR, ISO_PACKET, Scanner  # noqa: E402
 from czur.worker import ScannerWorker                  # noqa: E402
 
 
@@ -73,7 +73,16 @@ class FakeTransfer:
         return self.status
 
     def getActualLength(self):
-        return self.actual
+        # Like real libusb: an isochronous transfer's own actual_length stays 0,
+        # what arrived is only reported per packet (getISOSetupList / iterISO).
+        return 0
+
+    def getISOSetupList(self):
+        # Descriptor reads only -- never counted as touching the buffer.
+        if not self.packets:
+            return [{"length": ISO_PACKET, "actual_length": self.actual, "status": self.status}]
+        return [{"length": ISO_PACKET, "actual_length": len(buf), "status": s}
+                for s, buf in self.packets]
 
     def iterISO(self):
         self.iter_calls += 1

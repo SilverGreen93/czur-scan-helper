@@ -134,6 +134,18 @@ LOST_STATUSES = frozenset((usb1.TRANSFER_NO_DEVICE, usb1.TRANSFER_ERROR))
 LOST_STREAK = ISO_TRANSFERS
 
 
+def _received_bytes(transfer):
+    """Bytes an isochronous transfer brought back, from its packet descriptors.
+
+    Not ``transfer.getActualLength()``: libusb leaves a transfer's actual_length
+    at 0 for isochronous transfers and reports what arrived per packet only, so
+    that would make every transfer look empty and no video would ever be parsed.
+    The descriptors are plain structs inside the transfer; reading them never
+    touches the data buffer, so this is safe after the device has gone too.
+    """
+    return sum(p["actual_length"] for p in transfer.getISOSetupList())
+
+
 def jpeg_size(data):
     """Return (width, height) from the first SOFn marker, or None."""
     i = 2
@@ -404,9 +416,11 @@ class Scanner:
         got = self.stats["bytes"] - base_bytes
         if got == 0:
             raise RuntimeError(
-                "streaming started but no video arrived. The scanner may have "
-                "been unplugged, another process may hold the device, or the "
-                "format negotiation was rejected."
+                "the scanner accepted the video format but sent no data "
+                "(0 bytes in %.1f s). Try powering the scanner off and on "
+                "again, or plugging it into a different USB port. If that "
+                "does not help, the scanner may have been unplugged or "
+                "another process may hold the device." % settle
             )
         self._log("stream up: %d packets, %.1f MB in %.1f s"
                   % (self.stats["packets"] - base_packets, got / 1e6, settle))
@@ -480,7 +494,8 @@ class Scanner:
         device" status, and reading such a buffer makes usb1 build ctypes views
         of memory libusb already owns again. That used to abort the whole
         interpreter (``Fatal Python error: _PyThreadState_Attach: non-NULL old
-        thread state``). Two struct reads are enough to keep out of it.
+        thread state``). Reading the transfer's status and its packet
+        descriptors (see _received_bytes) is enough to keep out of it.
 
         Everything else is deliberately left as permissive as possible: isochronous
         video arrives in whatever-sized chunks the camera felt like sending, so a
@@ -494,7 +509,7 @@ class Scanner:
             if status == usb1.TRANSFER_NO_DEVICE:
                 self._lost = True
                 return
-            if not transfer.getActualLength():
+            if not _received_bytes(transfer):
                 # An empty round trip: nothing to parse -- and, after a removal,
                 # nothing whose buffer we are allowed to touch either. Empty
                 # transfers are normal (the camera does not always fill a whole
