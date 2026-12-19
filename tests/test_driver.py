@@ -26,6 +26,10 @@ test_scan_on_this_machine
     scan() must never raise, must say nothing off Windows, and must not claim a
     VID:PID that does not exist is attached.
 
+test_not_found_message
+    The "not found" error tells each OS how to look for the scanner itself, and
+    says nothing extra on Windows, where the real reason is a driver.
+
 test_worker_asks_once
     The worker reports the driver problem exactly once per run - after the
     failed startup open - and only when a present scanner is on a driver libusb
@@ -58,8 +62,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtCore import QEventLoop                             # noqa: E402
 from PyQt6.QtWidgets import QApplication                        # noqa: E402
 
+from czur import device as device_mod                              # noqa: E402
 from czur import driver, worker as worker_mod                    # noqa: E402
 from czur.driver import DevNode, ScannerDevice                   # noqa: E402
+from czur.device import Scanner                                  # noqa: E402
 from czur.worker import ScannerWorker                            # noqa: E402
 import gui.main_window as mw                                     # noqa: E402
 
@@ -149,6 +155,60 @@ def test_scan_on_this_machine():
     if ours.present and not ours.usable:
         print("    this machine would be told: %s"
               % ours.advice().splitlines()[0])
+
+
+class _FakeSys:
+    """A stand-in for the sys module, so a platform check can be tested on any
+    runner without touching the real sys.platform."""
+
+    def __init__(self, platform):
+        self.platform = platform
+
+
+def test_not_found_message():
+    """What "not found" tells the user to check differs per OS, and a command
+    they do not have is worse than no command at all."""
+    for platform, wanted in (("linux", "lsusb"),
+                             ("darwin", "ioreg"),
+                             ("win32", "")):
+        real = device_mod.sys
+        device_mod.sys = _FakeSys(platform)
+        try:
+            hint = device_mod._bus_check_hint()
+        finally:
+            device_mod.sys = real
+        assert wanted in hint, "%s: expected %r in %r" % (platform, wanted, hint)
+        if platform == "win32":
+            assert hint == "", "Windows gets the driver dialog, not a shell command"
+    print("ok  lsusb on Linux, ioreg on macOS, nothing on Windows")
+
+    # The hint is only useful if it reaches the message: the same VID:PID, and
+    # the ids spelled out for the command the user is about to run.
+    real_usb1, real_sys = device_mod.usb1, device_mod.sys
+    closed = []
+
+    class FakeContext:
+        def openByVendorIDAndProductID(self, vid, pid):
+            return None              # nothing on the bus
+
+        def close(self):
+            closed.append(True)
+
+    device_mod.usb1 = type("usb1", (), {"USBContext": FakeContext})
+    device_mod.sys = _FakeSys("darwin")
+    try:
+        try:
+            Scanner(0x04FC, 0x1101).open()
+        except RuntimeError as e:
+            msg = str(e)
+        else:
+            raise AssertionError("open() must fail when the device is not there")
+    finally:
+        device_mod.usb1, device_mod.sys = real_usb1, real_sys
+    assert "04fc:1101 found" in msg, msg
+    assert "04fc:1101" in msg.split("Check")[-1], "the id in the command must match"
+    assert closed, "the context must not be leaked by a failed open"
+    print("ok  the message carries the ids and this platform's check")
 
 
 class AlwaysFails:
@@ -271,6 +331,7 @@ def main():
     failed = False
     for test in (test_hardware_id_matching, test_usability,
                  test_advice_text, test_scan_on_this_machine,
+                 test_not_found_message,
                  test_worker_asks_once, test_dialog_offers_zadig):
         print("== %s" % test.__name__)
         try:

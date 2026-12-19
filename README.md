@@ -163,6 +163,12 @@ and comes back when the app lets go, so **"Scanner is in use"** means another
 program (a second copy of this app, a video call, OBS) has it. If neither dialog
 appears, check that `lsusb` lists `04fc:1101`.
 
+**On macOS, "CZURScanHelper is damaged and can't be opened".** Nothing about the
+scanner is wrong: the `.dmg` is unsigned and un-notarised, so Gatekeeper blocks it
+before the app starts. Right-click the app and choose *Open*. Otherwise macOS needs
+no setup at all - no driver, no permissions - and `ioreg -p IOUSB` is the macOS
+equivalent of the `lsusb` check above.
+
 [Zadig]: https://zadig.akeo.ie
 
 ## Settings

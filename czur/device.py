@@ -134,6 +134,23 @@ LOST_STATUSES = frozenset((usb1.TRANSFER_NO_DEVICE, usb1.TRANSFER_ERROR))
 LOST_STREAK = ISO_TRANSFERS
 
 
+def _bus_check_hint(vid: int = VID, pid: int = PID) -> str:
+    """How to check on this OS whether the scanner is on the bus at all.
+
+    Appended to :meth:`Scanner.open`'s "not found" error, where a command the
+    user does not have is worse than no command: ``lsusb`` is Linux-only, macOS
+    lists USB devices with ``ioreg``, and Windows has neither - and on Windows
+    "not found" usually means "found, but on a driver libusb cannot open", which
+    is what czur.driver reports (the worker runs it as soon as the open fails),
+    so adding a shell command there would be wrong twice over.
+    """
+    if sys.platform == "win32":
+        return ""
+    if sys.platform == "darwin":
+        return " Check 'ioreg -p IOUSB' for %04x:%04x." % (vid, pid)
+    return " Check lsusb."
+
+
 def _received_bytes(transfer):
     """Bytes an isochronous transfer brought back, from its packet descriptors.
 
@@ -264,13 +281,9 @@ class Scanner:
             raise
         if h is None:
             ctx.close()
-            # Only suggest lsusb where it exists. On Windows "not found" often
-            # means "found, but on a driver libusb cannot open" (see czur.driver,
-            # which the worker checks right after this fails), so pointing a
-            # Windows user at a Linux command is wrong twice over.
             raise RuntimeError(
                 "no %04x:%04x found. Is the scanner powered on and plugged in?%s"
-                % (self.vid, self.pid, "" if _IS_WINDOWS else " Check lsusb.")
+                % (self.vid, self.pid, _bus_check_hint(self.vid, self.pid))
             )
         self.ctx = ctx
         self.h = h
